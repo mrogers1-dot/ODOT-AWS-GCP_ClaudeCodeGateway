@@ -55,6 +55,7 @@ The request asks for four things:
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
 | Alert recipients | `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments. Individual address chosen over distribution lists | User (November 23, 2026) |
 | Spend limits | None. No gateway spend limits and no GCP budget alert; Vertex AI spend is reviewed from the monthly GCP bill (Requirement 12.4) | User (November 23, 2026) |
+| Content in logs | Banned in both environments. Logs and telemetry hold metadata only, and managed settings force Claude Code's content-logging settings off (Requirements 9.7–9.10) | User (November 23, 2026) |
 | Production sign-in access | Same as the GCP build, carried over unchanged. Who that allows is recorded once Luke's configuration arrives (Requirement 6.9, G8) | User (November 23, 2026) |
 | Settings file | All non-secret settings live in `config/settings.yaml`, checked by `config/validate.ps1` (Requirement 10.6) | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
@@ -263,6 +264,10 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 4. WHEN an alarm fires, a certificate is renewed, an ECS deployment fails, or RDS reports a failover, failure, or low-storage event THEN a notification SHALL go to that environment's critical or warning SNS topic. Each topic's email recipients SHALL be set in `config/settings.yaml`. Today every topic in both environments sends to `matthew.rogers@dot.ohio.gov`.
 5. Forwarding gateway telemetry over OTLP is optional and not part of the first release unless requested.
 6. THE load balancer SHALL write access logs to a dedicated S3 bucket with public access blocked and a retention period matching the log retention policy.
+7. In both environments, no log or telemetry destination SHALL record prompt, response, or tool content. Logs and telemetry SHALL hold only metadata: who, when, model, upstream, token counts, latency, and status.
+8. THE managed settings the gateway delivers SHALL set `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, and `OTEL_LOG_RAW_API_BODIES` to `0`, and SHALL NOT turn any of them on.
+9. IF a telemetry destination is added later (criterion 5) THEN it SHALL receive only the metadata in criterion 7.
+10. Verification SHALL confirm that a prompt containing a unique marker string, sent through each environment, appears in none of that environment's log groups or load balancer access logs.
 
 ### Requirement 10: Infrastructure as code
 

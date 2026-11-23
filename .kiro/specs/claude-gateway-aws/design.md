@@ -486,7 +486,10 @@ upstreams:
     auth: {}
 %{ endif ~}
 
-${managed_block}                      # managed.policies etc., copied unchanged from the GCP build
+${managed_block}                      # managed.policies etc., copied from the GCP build, plus in every
+                                      # policy's env: OTEL_LOG_USER_PROMPTS, OTEL_LOG_ASSISTANT_RESPONSES,
+                                      # OTEL_LOG_TOOL_DETAILS, OTEL_LOG_TOOL_CONTENT, and
+                                      # OTEL_LOG_RAW_API_BODIES set to "0" (Requirement 9.8)
 
 # No admin: block, so the gateway enforces no spend limits (Requirement 12.4)
 ```
@@ -622,6 +625,12 @@ Google sees requests from the shared services VPC's public IPs (Netops question 
   - Production only: EventBridge rule for Inspector Critical and High findings on the `claude-gateway*` repositories → warning ([Container images](#container-images)).
   - The ACM EventBridge rule from [Certificate](#certificate) → warning.
 - A CloudWatch dashboard `claude-gateway-<env>` shows request count, 5xx, healthy targets, running tasks, CPU and memory, and RDS CPU, connections, and storage.
+- **No content in logs (Requirements 9.7–9.10).** Nothing this project runs records prompt, response, or tool content:
+  - The gateway's audit events carry identity and request metadata only. Successful sign-ins carry `sub`, `email`, and `client_ip`; `inference` events carry the upstream and the response status. Operational logs stay at the default `info` level. At `debug` they add claim names, never claim values.
+  - ALB access logs record client IPs, paths, and status codes, never request bodies.
+  - No OTLP telemetry destination is configured (Requirement 9.5). If one is added, it gets metrics and metadata only.
+  - Every managed settings policy sets Claude Code's five content-logging variables to `"0"`. Managed settings take precedence over user and project settings, so a developer can't turn content capture on through their own settings files for sessions that go through the gateway.
+  - These logs still contain each developer's email and IP address. They're kept 30 days, and anyone with `AdministratorAccess` or `ReadOnlyPlusLogs` can read them.
 
 ### Terraform layout
 
@@ -855,6 +864,7 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
 5. **Discovery:** `curl https://<hostname>/.well-known/oauth-authorization-server` returns `issuer` equal to the environment's Public URL, with a trusted certificate.
 6. **Store:** `curl -X POST https://<hostname>/oauth/device_authorization` returns a `user_code` and `verification_uri`.
 7. **End to end:** a developer runs `/login`, signs in, and gets a model response. CloudWatch shows the request, and GCP shows Vertex AI usage from the environment's service account.
+   - **No content in logs (Requirement 9.10):** the developer sends a prompt containing a unique marker, for example `marker-<random 16 characters>`. A CloudWatch Logs Insights search for the marker across the environment's ECS, RDS, and flow log groups returns nothing, and neither does a search of that day's ALB access logs in S3. The task definition's `GATEWAY_YAML` value, which `terraform plan` and the ECS console both show, sets the five `OTEL_LOG_*` variables to `"0"` in every managed settings policy.
 8. **Long stream:** a prompt that causes extended thinking with more than 60 s between output tokens completes without a dropped-stream error.
 9. **Access control:** a request from outside the state prefix list is refused (security group), and an inbound check from the internet fails. A Development task can't connect to Production's database endpoint on 5432.
 10. **Rollback:** deploying a deliberately bad config in Development rolls back automatically, then the good revision is redeployed.
