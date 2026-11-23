@@ -793,7 +793,7 @@ The GCP team also needs to check:
 
 ### IdP owners (`docs/handoff-idp.md`)
 
-- Production: confirm the existing registration's redirect URI is `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`.
+- Production: confirm the existing registration's redirect URI is `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`, and report which users and groups the registration is assigned to. Production keeps that assignment unchanged (Requirement 6.9), and the answer is recorded in the requirements before go-live.
 - Development: a new OIDC web registration with redirect URI `https://claude-gateway-dev.internal.dot.state.oh.us/oauth/callback`, the same scopes and group claims as Production, assigned only to the platform team and named testers (G9).
 - Both client secrets go directly into each environment's `oidc-client-secret` in Secrets Manager. They're never sent by email or chat.
 
@@ -931,6 +931,7 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
 | Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| Production sign-in is open to more people than intended | Unknown until G8. Production copies the GCP build's access rule (Requirement 6.9) | Record who the rule allows before go-live. If it admits everyone in the email domain, assigning the Production registration to one IdP group in the IdP narrows it without a code change |
 | One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |
 | All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |
 | Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |

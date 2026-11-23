@@ -17,6 +17,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - Recovery target: restore Production within 1 hour in us-east-2, with no data-loss target, because the database holds only pending sign-ins and rate-limit counters. A region-wide outage is out of scope (Requirement 15).
 - Alert recipients: every critical and warning topic in both environments sends to `matthew.rogers@dot.ohio.gov`. An individual address was chosen over distribution lists, as an accepted risk.
 - All non-secret settings move to one file, `config/settings.yaml`, which every Terraform stack reads (Requirement 10.6).
+- Production sign-in access is carried over unchanged from the GCP build. Who it allows will be recorded from Luke's configuration (G8) before go-live (Requirement 6.9).
 - No spend limits: the gateway runs without per-developer caps, and no GCP budget alert is set up. Vertex AI spend is reviewed from the monthly GCP bill, as an accepted risk (Requirement 12.4).
 - Production change control stays with operators who have `AdministratorAccess`: they apply from their workstations after plan review and Development verification (Requirement 8.10). A GitHub Actions pipeline with required approvals, and separate deployer permission sets, are deferred.
 

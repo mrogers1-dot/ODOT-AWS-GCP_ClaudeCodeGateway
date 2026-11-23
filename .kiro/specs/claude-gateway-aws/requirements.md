@@ -55,6 +55,7 @@ The request asks for four things:
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
 | Alert recipients | `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments. Individual address chosen over distribution lists | User (November 23, 2026) |
 | Spend limits | None. No gateway spend limits and no GCP budget alert; Vertex AI spend is reviewed from the monthly GCP bill (Requirement 12.4) | User (November 23, 2026) |
+| Production sign-in access | Same as the GCP build, carried over unchanged. Who that allows is recorded once Luke's configuration arrives (Requirement 6.9, G8) | User (November 23, 2026) |
 | Settings file | All non-secret settings live in `config/settings.yaml`, checked by `config/validate.ps1` (Requirement 10.6) | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
 | Image scanning | Amazon Inspector is off in this account, and ECR uses basic scanning. This project turns on Inspector for ECR, with continuous scanning of its `claude-gateway*` repositories (Requirement 8.11). A policy simulation found the needed actions allowed | User, AWS CLI (November 23, 2026) |
@@ -215,6 +216,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 6. THE gateway SHALL set `session.ttl_hours` to 1 in both environments, so a developer removed from the IdP loses gateway access within one hour.
 7. THE OIDC configuration SHALL request refresh tokens (the `offline_access` scope or the IdP's equivalent), so Claude Code renews sessions without asking developers to sign in again each hour.
 8. IF the IdP cannot issue refresh tokens THEN the platform team SHALL revisit the session length before Production go-live, because developers would otherwise sign in every hour.
+9. Production SHALL allow sign-in for the same users the GCP build allows, carried over unchanged: the users and groups its IdP registration is assigned to, its `oidc.allowed_email_domains` setting, and its group rules. WHEN Luke shares the GCP build configuration (G8) THEN, before Production go-live, this document SHALL record who that configuration allows to sign in.
 
 ### Requirement 7: Secrets and configuration
 
@@ -371,7 +373,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 | G5 | Can the same Claude models be enabled in a second location for Production failover? | Without a second location, Production has no upstream failover (Requirement 5.8). |
 | G6 | Is the Vertex AI `global` endpoint allowed under state data-residency rules, or must requests stay in specific US regions? | `global` is the simplest failover choice, but Google picks the serving region. |
 | G7 | Are the Vertex AI quotas for the Claude models (requests and tokens per minute) in those locations enough for the expected number of developers? | Quota exhaustion shows up as `429` errors for developers. |
-| G8 | Can Luke share the GCP build artifacts: `gateway.yaml`, Dockerfile, the pinned Claude Code version, the IdP issuer and client ID, and the GCP project ID and project number? | Lets us reuse tested config instead of rebuilding it. |
+| G8 | Can Luke share the GCP build artifacts: `gateway.yaml`, Dockerfile, the pinned Claude Code version, the IdP issuer and client ID, and the GCP project ID and project number? Which users or groups is the Production OIDC registration assigned to in the IdP, and what does `oidc.allowed_email_domains` allow? | Lets us reuse tested config instead of rebuilding it. Production sign-in access is carried over from the GCP build, so it must be recorded before go-live (Requirement 6.9). |
 | G9 | Who administers the OIDC client registrations in the IdP? Can they create a second registration for Development with redirect URI `https://claude-gateway-dev.internal.dot.state.oh.us/oauth/callback`, assigned only to testers? | Requirement 6.2. |
 
 ### User
