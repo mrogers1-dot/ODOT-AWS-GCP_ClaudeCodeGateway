@@ -37,6 +37,7 @@ This design follows Anthropic's [AWS worked example](https://code.claude.com/doc
 | 12 Cost | [Cost estimate](#cost-estimate) |
 | 13 Environments | [D9](#d9-two-environments-in-one-account), [Release process](#release-process) |
 | 14 Network | [D10](#d10-a-project-owned-vpc-attached-to-the-transit-gateway), [Network](#network), [Terraform layout](#terraform-layout) |
+| 15 Recovery | [Failure modes](#failure-modes), [Verification](#verification) step 12 |
 
 ## Architecture
 
@@ -799,6 +800,7 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 | Load spike | Requests queue inside a task at its 256-request limit | Upstream-request-limit and at-maximum alarms | Autoscaling adds tasks up to the maximum. Raise `gateway_max_count` if the at-maximum alarm fires |
 | Bad release | Caught in Development before promotion. If it reaches Production, new tasks fail boot (the gateway fails closed on config, Postgres, OIDC) and old tasks keep serving | Development verification; circuit breaker and deployment-failed event | Fix and rebuild; automatic rollback in Production |
 | RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
+| Production database lost or unusable (both Multi-AZ copies, or corruption) | Signed-in developers keep working for the 300-second readiness grace period. After that, every task fails `/readyz`, the ALB has no healthy targets, and the whole service is down until the database is replaced | No-healthy-targets alarm, RDS failure event | Within 1 hour (Requirement 15): restore the latest backup with point-in-time recovery, or let Terraform create a new empty instance. Then restart the tasks so they run migrations and reconnect. Developers whose sign-in was in progress sign in again |
 | Primary Vertex AI region errors or throttles | Production requests fail over to the second upstream | Gateway logs, 5xx alarm if both fail | Automatic, when `vertex_failover_region` is set |
 | `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour, then inference returns 502 | `TOKEN_REFRESH_FAILED` alarm; the refresher health check marks the task unhealthy after 30 min | Fix the policy or egress. The task restarts on its own |
 | Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
@@ -826,7 +828,11 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
     - Run `aws rds reboot-db-instance --force-failover` while a signed-in developer sends requests. Their inference keeps working, and new sign-ins resume after the failover.
     - Raise the minimum to 4, confirm 4 healthy targets across AZs, then return it to 2. No errors occur.
     - If `vertex_failover_region` is set, point the primary at a region without the models in a test revision and confirm requests succeed through the failover upstream.
-12. **Restore drill (Production):** restore the latest automated backup to a new instance, confirm the gateway schema is present, then delete the copy. The runbook records the time it took.
+12. **Restore drill (before Production go-live, Requirement 15.5):** time two database replacements against the 1-hour target. Neither touches live Production, and neither crosses between environments (Requirement 13.7):
+    - **Backup restore, inside Production's boundary:** restore Production's latest automated backup to a separate instance in the data subnets, with Production's database security group and KMS key. Start a one-off task from Production's task definition, with its roles and security group, not attached to the load balancer, pointed at the restored instance. Confirm it boots, then delete the task and the instance.
+    - **New empty database, in Development:** use `terraform apply -replace` on Development's RDS instance. Confirm the gateway creates its schema at boot and a tester can sign in.
+
+    The runbook records both times and the exact steps.
 
 ## Cost estimate
 

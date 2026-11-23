@@ -54,6 +54,7 @@ The request asks for four things:
 | Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
+| Recovery target | Restore Production within 1 hour in us-east-2. No data-loss target. A region-wide outage is out of scope (Requirement 15) | User (November 23, 2026) |
 | TLS inspection | HTTPS from the admin workstation goes through Netskope, which re-signs certificates with `ca.stateofohio.goskope.com` (Ohio Department of Administrative Services). Tools that use the Windows certificate store work; tools with their own CA bundle, such as Git's default OpenSSL backend, reject the certificates | Workstation check (November 23, 2026) |
 | RDS | Default PostgreSQL version is 18.3 (parameter group family `postgres18`). `db.t4g.small` and `db.t4g.micro` support Multi-AZ and gp3 storage in all three AZs | AWS CLI |
 | DNS | The user can create CNAME and A records for the gateway hostnames | User |
@@ -87,6 +88,7 @@ Out of scope:
 - Changes to the gateway software itself.
 - Making the GCP-side or IdP-side changes. Those teams own them; this spec documents what they need to do.
 - Moving the gateway back to GCP once OIT has private connectivity to Google Cloud.
+- Recovery from a region-wide us-east-2 outage (Requirement 15.4).
 
 ### Assumptions (to confirm)
 
@@ -114,7 +116,7 @@ Out of scope:
 
 ## Requirements
 
-Requirements 1–12 apply to both environments unless a criterion names one. Requirement 13 sets the differences between them. Requirement 14 covers the network both environments share.
+Requirements 1–12 apply to both environments unless a criterion names one. Requirement 13 sets the differences between them. Requirement 14 covers the network both environments share. Requirement 15 sets Production's recovery target.
 
 ### Requirement 1: Private network reachability
 
@@ -274,7 +276,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 3. Verification SHALL confirm that `POST /oauth/device_authorization` succeeds, which shows PostgreSQL is reachable and writable.
 4. Verification SHALL confirm that a developer completes `/login` and gets a model response through Vertex AI.
 5. Verification SHALL confirm that a streaming response with a silent period longer than 60 seconds completes without being dropped by the load balancer.
-6. THE handoff SHALL include developer setup instructions (minimum Claude Code version, the gateway URL settings, the certificate fingerprint, and `NO_PROXY` guidance) and a runbook covering releases, upgrades, secret rotation, certificate renewal, scaling, restore from backup, and teardown.
+6. THE handoff SHALL include developer setup instructions (minimum Claude Code version, the gateway URL settings, the certificate fingerprint, and `NO_PROXY` guidance) and a runbook covering releases, upgrades, secret rotation, certificate renewal, scaling, database replacement (from a backup or with a new empty instance), full environment rebuild, and teardown.
 7. Before Production go-live, resilience tests SHALL confirm that: stopping one task does not interrupt service beyond requests in flight on that task; a forced RDS Multi-AZ failover (reboot with failover) does not fail signed-in developers' inference requests; and a scale-out from 2 to 4 tasks and back completes without errors.
 8. WHEN DOT Netops reports the Transit Gateway routing complete THEN, before either environment is deployed, verification SHALL confirm that a test task in the app subnets reaches the internet over TCP 443 and resolves a `dot.state.oh.us` name through the shared Resolver rule.
 
@@ -332,6 +334,18 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 9. THE VPC SHALL send flow logs for all accepted and rejected traffic to CloudWatch Logs, retained 30 days.
 10. THE VPC's default security group SHALL have no rules, so no resource can use it by accident.
 11. THE network SHALL be defined in its own Terraform stack and state file, applied after the bootstrap stack and before either environment. The environment stacks SHALL read its outputs and SHALL NOT change it.
+
+### Requirement 15: Recovery
+
+**User Story:** As the operations team, I want an agreed recovery target for failures that automatic recovery doesn't fix, so that we know how fast Production must come back and can test it.
+
+#### Acceptance Criteria
+
+1. IF Production fails in a way that automatic recovery does not fix, such as loss of the database or a need to rebuild the environment from Terraform, THEN the platform team SHALL restore service in us-east-2 within 1 hour.
+2. THE recovery plan SHALL NOT set a data-loss target, because the database holds only pending sign-ins and rate-limit counters. Recovery MAY use a new, empty database, which the gateway prepares with its own migrations at boot.
+3. IF gateway spend limits are turned on later THEN the platform team SHALL revisit criterion 2, because spend counters would then live in the database.
+4. A region-wide outage of us-east-2 SHALL be out of scope, because this account's DOT Netops connection is in us-east-2 and running in another region would need Netops connectivity there first.
+5. Before Production go-live, a restore drill SHALL time both replacement methods against the 1-hour target without affecting live service and without crossing between environments (Requirement 13.7): restoring Production's latest backup to a separate instance inside Production's network and IAM boundary, and replacing Development's database with a new empty instance through Terraform.
 
 ## Open questions
 

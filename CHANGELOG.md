@@ -13,11 +13,13 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - DOT Netops assigned `10.231.230.0/23`: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 (Netops question N3, partly answered).
 - Internet egress goes through the Transit Gateway to the Netops shared services VPC. Netops confirmed that nothing blocks Google or the identity provider (N2) and that there's no standard VPC layout to follow (N4).
 - Developer sessions last 1 hour (`session.ttl_hours: 1`), with silent refresh.
+- Recovery target: restore Production within 1 hour in us-east-2, with no data-loss target, because the database holds only pending sign-ins and rate-limit counters. A region-wide outage is out of scope (Requirement 15).
 - Production change control stays with operators who have `AdministratorAccess`: they apply from their workstations after plan review and Development verification (Requirement 8.10). A GitHub Actions pipeline with required approvals, and separate deployer permission sets, are deferred.
 
 ### Added
 
-- Requirement 14 (Network) and Requirements 6.6–6.8 (session length and refresh tokens).
+- Requirement 14 (Network), Requirement 15 (Recovery), Requirement 8.10 (Production change control), and Requirements 6.6–6.8 (session length and refresh tokens).
+- A design failure mode for losing the Production database, and a restore drill that times both a backup restore and a new empty database.
 - Design decision D10 (project-owned VPC); Network and Security groups sections with the subnet plan, route tables, S3 gateway endpoint, DNS associations, and flow logs; a separate `infra/network` Terraform stack; the Netops routing handoff; a network check as verification step 1; and shared network costs.
 - Results of read-only AWS checks: the AZ name-to-ID mapping, an IAM and SCP policy simulation for the actions this project needs, the existing CloudTrail trail, service quotas, and RDS engine and instance availability.
 - Netops questions N5 (meaning of "AZ1" and "AZ2") and N6 (Netskope do-not-decrypt exceptions for the gateway hostnames).
