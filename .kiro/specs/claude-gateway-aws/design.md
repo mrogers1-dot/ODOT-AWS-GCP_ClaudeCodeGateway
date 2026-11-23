@@ -426,7 +426,12 @@ Shared by both environments.
 
 **ECR repositories** (shared, created by the bootstrap stack): `claude-gateway` and `claude-gateway-token-refresher`. Settings:
 
-- Immutable tags, scan on push, AES-256 encryption.
+- Immutable tags and AES-256 encryption.
+- **Scanning (Requirement 8.11):** the bootstrap stack turns on Amazon Inspector for ECR in this account (`aws_inspector2_enabler`, resource type `ECR`) and sets the registry scanning configuration (`aws_ecr_registry_scanning_configuration`) to `ENHANCED`. One rule applies `CONTINUOUS_SCAN` to repositories matching `claude-gateway*`. Inspector scans each image on push and rescans it whenever new vulnerability data affects it, for as long as the image stays in the repository (rescan duration `LIFETIME`; the lifecycle rules below bound how many images that is).
+  - Switching the registry to `ENHANCED` affects every ECR repository in the account. Repositories that don't match a rule aren't scanned at all. There are none today; any future repository needs its own rule.
+  - No Inspector delegated administrator is set for the Organization today. If ODOT sets one later, that account may take over this setting.
+- **Findings alerts (Requirement 8.12):** an EventBridge rule in the Production stack matches `aws.inspector2` "Inspector2 Finding" events with severity `CRITICAL` or `HIGH` and status `ACTIVE`, for repositories matching `claude-gateway*`, and sends them to `claude-gateway-prod-warning`. The rule lives in the Production stack because that topic and its KMS key do. The Development recipients, the platform team, are also on the Production warning list.
+- **Language packages (Requirement 8.14):** neither image installs packages from a language registry. The gateway image takes a prebuilt, signature-checked binary, and the token-refresher image adds only shell scripts to the AWS CLI base image. Any future build step that does install them uses the ODOT Socket Firewall (`sfw.dot.state.oh.us`). Socket doesn't scan container images or operating system packages, so Inspector stays the image control.
 - Build tags look like `<claude-version>-<yyyymmdd>-<n>`. Promotion adds a second tag, `prod-<yyyymmdd>-<n>`, to the same digest; immutable tags still allow adding a new tag to an existing image.
 - Lifecycle rules:
   1. Keep the 10 most recent `prod-*` images.
@@ -612,6 +617,7 @@ Google sees requests from the shared services VPC's public IPs (Netops question 
 - Event notifications:
   - RDS event subscription for the instance's `failover`, `failure`, `low storage`, `maintenance`, and `notification` categories → warning (failure → critical).
   - EventBridge rule for ECS `SERVICE_DEPLOYMENT_FAILED` on the environment's service → critical.
+  - Production only: EventBridge rule for Inspector Critical and High findings on the `claude-gateway*` repositories → warning ([Container images](#container-images)).
   - The ACM EventBridge rule from [Certificate](#certificate) → warning.
 - A CloudWatch dashboard `claude-gateway-<env>` shows request count, 5xx, healthy targets, running tasks, CPU and memory, and RDS CPU, connections, and storage.
 
@@ -623,6 +629,7 @@ infra/
     versions.tf                 # terraform >= 1.11, aws ~> 6.x
     main.tf                     # S3 state bucket (versioned, SSE, public access block, TLS-only policy)
                                 # ECR repos + lifecycle rules
+                                # Inspector for ECR + enhanced continuous registry scanning
                                 # aws_iam_outbound_web_identity_federation
     outputs.tf                  # state bucket, repo URLs, outbound_issuer_url
   network/                      # shared; applied once after bootstrap; state key claude-gateway/network.tfstate
@@ -645,7 +652,7 @@ infra/
 images/
   gateway/          Dockerfile  build.ps1
   token-refresher/  Dockerfile  write-config.sh  refresh-token.sh  healthcheck.sh  build.ps1
-  promote.ps1       # adds the prod-* tag to a tested digest
+  promote.ps1       # checks Inspector findings, then adds the prod-* tag to a tested digest
 docs/
   handoff-gcp.md  handoff-idp.md  handoff-dns.md  handoff-netops.md
   developer-setup.md  runbook.md
@@ -709,7 +716,7 @@ flowchart LR
 1. **Build:** run `build.ps1` for the changed image. It pushes with a build tag and prints the digest.
 2. **Development:** set the digest in `envs/dev/terraform.tfvars`, run `terraform plan`, review, and apply. If the new tasks don't become healthy, the circuit breaker rolls back.
 3. **Verify:** run [verification](#verification) steps 4–10 against Development.
-4. **Promote:** run `promote.ps1` to add the `prod-*` tag, then set the same digest in `envs/prod/terraform.tfvars`.
+4. **Promote:** run `promote.ps1` with the tested digest. It first confirms that Inspector has finished scanning the image, then lists its active Critical and High findings (`aws inspector2 list-findings`, filtered by image hash and severity). It stops if any remain, unless each finding ID is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception entry with the reason and an expiry date (Requirement 8.13). Otherwise it adds the `prod-*` tag. Then set the same digest in `envs/prod/terraform.tfvars`.
 5. **Production:** run `terraform plan` and confirm it changes only the expected items, then apply. Deployments are rolling with no capacity drop.
 6. **Smoke test:** run verification steps 4–7 against Production.
 7. **Rollback:** set the previous digest in `envs/prod/terraform.tfvars` and apply. A failed deployment already rolls back on its own.
@@ -861,9 +868,10 @@ Shared by both environments:
 | VPC flow logs to CloudWatch Logs (estimate) | $0.50/GB ingested | ~$1–3 |
 | S3 gateway endpoint | free | $0 |
 | ECR storage (about 2 GB) and the S3 state bucket | usage-based | ~$1 |
-| **Shared total** | | **≈ $38–41** |
+| Amazon Inspector image scanning (estimate: about 20 pushes and up to 30 stored images rescanned a few times each month) | $0.09 per initial scan, $0.01 per rescan | ~$2–5 |
+| **Shared total** | | **≈ $40–46** |
 
-**Both environments and the shared network together: about $273–288 per month.**
+**Both environments and the shared network together: about $275–293 per month.**
 
 Autoscaling adds $36.04 per extra task per month while it runs, so a full month at Production's maximum of 4 tasks would add $72.08.
 
@@ -895,4 +903,5 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
 | Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |
 | Vertex AI quota too low for the developer count | Medium | GCP team checks quotas before go-live (G7). The gateway's `429` handling and failover upstream absorb short bursts |

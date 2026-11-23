@@ -54,6 +54,8 @@ The request asks for four things:
 | Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
+| Image scanning | Amazon Inspector is off in this account, and ECR uses basic scanning. This project turns on Inspector for ECR, with continuous scanning of its `claude-gateway*` repositories (Requirement 8.11). A policy simulation found the needed actions allowed | User, AWS CLI (November 23, 2026) |
+| Socket Firewall | ODOT runs Socket Firewall at `sfw.dot.state.oh.us` for language package registries. It doesn't scan container images, operating system packages, prebuilt binaries, or Terraform providers. Required for any future build step that installs language packages (Requirement 8.14) | [ODOT standard](https://devdocs.dot.state.oh.us/standards/socket-package-manager-configuration/), user |
 | Recovery target | Restore Production within 1 hour in us-east-2. No data-loss target. A region-wide outage is out of scope (Requirement 15) | User (November 23, 2026) |
 | TLS inspection | HTTPS from the admin workstation goes through Netskope, which re-signs certificates with `ca.stateofohio.goskope.com` (Ohio Department of Administrative Services). Tools that use the Windows certificate store work; tools with their own CA bundle, such as Git's default OpenSSL backend, reject the certificates | Workstation check (November 23, 2026) |
 | RDS | Default PostgreSQL version is 18.3 (parameter group family `postgres18`). `db.t4g.small` and `db.t4g.micro` support Multi-AZ and gp3 storage in all three AZs | AWS CLI |
@@ -152,7 +154,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 #### Acceptance Criteria
 
 1. THE gateway SHALL run on Amazon ECS with AWS Fargate, in the Connected VPC's app subnets, with no public IP assigned to tasks.
-2. THE container image SHALL be built from a pinned Claude Code release (native Linux glibc binary), verified against the release's signed manifest, and stored in a private Amazon ECR repository with immutable tags and scan on push. Task definitions SHALL reference images by digest.
+2. THE container image SHALL be built from a pinned Claude Code release (native Linux glibc binary), verified against the release's signed manifest, and stored in a private Amazon ECR repository with immutable tags and Amazon Inspector scanning (Requirement 8.11). Task definitions SHALL reference images by digest.
 3. IN Production, THE ECS service SHALL keep at least two healthy tasks running at all times, spread across both Availability Zones, so that losing one task or one Availability Zone does not stop the service. Scale-to-zero is not allowed in either environment, because the gateway runs OIDC discovery at boot.
 4. WHEN a task fails the `GET /readyz` health check THEN the load balancer SHALL stop sending it traffic and ECS SHALL replace it.
 5. THE load balancer idle timeout SHALL be longer than the gateway's 15-second stream keepalive. Anthropic's AWS example uses 3600 seconds.
@@ -239,6 +241,10 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 8. Containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
 9. Every resource that supports tags SHALL carry the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
 10. WHEN an operator applies a change to Production THEN they SHALL apply it with the `AdministratorAccess` permission set from their workstation, only after reviewing the `terraform plan` output and only after the same change passed verification in Development (Requirement 13.4–13.5). Nothing in AWS enforces this order; the release process, plan review, and CloudTrail are the controls. A deployment pipeline with required approvals, or a dedicated Production deployer permission set, is deferred.
+11. THE project's ECR repositories (`claude-gateway*`) SHALL use Amazon Inspector enhanced scanning with continuous rescanning, so stored images are checked again when new vulnerabilities are published.
+12. WHEN Inspector reports an active Critical or High finding on an image in the project's repositories THEN a notification SHALL go to Production's warning topic.
+13. WHEN an operator promotes an image to Production THEN the promotion SHALL be refused while Inspector reports an active Critical or High finding for that image digest, unless `CHANGELOG.md` records an exception that names the finding ID, the reason, and an expiry date.
+14. WHERE a build step installs packages from a language package registry (npm, PyPI, Maven, Gradle, Cargo, Go, RubyGems, or NuGet), THE build SHALL install them through the ODOT Socket Firewall (`sfw.dot.state.oh.us`), following the ODOT Socket package manager standard. No build step does this today.
 
 ### Requirement 9: Observability
 

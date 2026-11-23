@@ -33,7 +33,7 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 | Model provider | Claude on Vertex AI. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys |
 | Developer sign-in | The state OIDC identity provider. Sessions last 1 hour and renew silently |
 | Infrastructure as code | Terraform |
-| Estimated cost | About $273–288 per month for both environments and the shared network (Vertex AI usage is billed in GCP) |
+| Estimated cost | About $275–293 per month for both environments and the shared network (Vertex AI usage is billed in GCP) |
 
 ## Repository layout
 
@@ -70,6 +70,9 @@ The design plans `infra/` (Terraform), `images/` (container builds), and `docs/`
 | Environments | Production and Development, both in DOT-Web-Internal | Design D9 |
 | Network | A VPC this project builds and attaches to the Transit Gateway | Design D10 |
 | Session length | 1 hour | Requirement 6.6 |
+| Production change control | Operators with `AdministratorAccess`, after plan review and Development verification. A pipeline with approvals is deferred | Requirement 8.10 |
+| Image security | Amazon Inspector continuous scanning, alerts on Critical and High findings, and a promotion block. Any future language-package installs go through the ODOT Socket Firewall | Requirements 8.11–8.14 |
+| Recovery | Restore Production within 1 hour in us-east-2. A region-wide outage is out of scope | Requirement 15 |
 | Log retention | 30 days | Requirement 13.6 |
 
 ## Open items

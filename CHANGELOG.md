@@ -13,6 +13,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - DOT Netops assigned `10.231.230.0/23`: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 (Netops question N3, partly answered).
 - Internet egress goes through the Transit Gateway to the Netops shared services VPC. Netops confirmed that nothing blocks Google or the identity provider (N2) and that there's no standard VPC layout to follow (N4).
 - Developer sessions last 1 hour (`session.ttl_hours: 1`), with silent refresh.
+- Image security: Amazon Inspector continuously scans the project's ECR repositories, Critical and High findings alert Production's warning topic, and `promote.ps1` refuses images with open Critical or High findings unless the changelog records an exception (Requirements 8.11–8.13). The ODOT Socket Firewall was reviewed. It covers language package registries but not container images, so it applies to any future language-package install (Requirement 8.14), while Inspector covers images.
 - Recovery target: restore Production within 1 hour in us-east-2, with no data-loss target, because the database holds only pending sign-ins and rate-limit counters. A region-wide outage is out of scope (Requirement 15).
 - Production change control stays with operators who have `AdministratorAccess`: they apply from their workstations after plan review and Development verification (Requirement 8.10). A GitHub Actions pipeline with required approvals, and separate deployer permission sets, are deferred.
 
@@ -32,7 +33,8 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - `diagrams/export-pdf.ps1` now waits for each output file and stops with an error if one isn't written. Earlier runs could finish while leaving an old PNG in place.
 - RDS is pinned to PostgreSQL major version 18, the current default in us-east-2.
 - The risk that Organization policies block federation is lowered from Medium to Low, based on the policy simulation.
-- The total cost estimate is now about $273–288 per month, including about $38–41 for the shared network.
+- The total cost estimate is now about $275–293 per month, including about $40–46 for shared items (the network and Inspector scanning).
+- ECR scan-on-push is replaced by Inspector enhanced scanning, and the release process's promotion step now checks findings first.
 
 ### Removed
 
