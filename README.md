@@ -95,7 +95,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 
 | Owner | Items |
 | - | - |
-| GCP team (with Luke) | G1–G4 and G7–G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the project's quotas on the `us` endpoint, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation |
+| GCP team (with Luke) | G1–G4, G8, and G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation, and G7 by assuming Google's published default quotas |
 | DOT Netops | N3: one request, sent after the network is built: associate and propagate the new Transit Gateway attachment, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
 | Project owner | None. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
 | Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |

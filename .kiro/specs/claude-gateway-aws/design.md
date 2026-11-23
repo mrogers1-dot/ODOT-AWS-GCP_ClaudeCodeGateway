@@ -840,7 +840,7 @@ Settings-only changes (in `config/settings.yaml`) and module code changes follow
 
 ### GCP team (`docs/handoff-gcp.md`)
 
-The handoff document carries the open GCP questions from the requirements (G1–G4 and G7–G9), the values below, and the commands. The issuer URL is `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`; it's fixed for this account and is also a bootstrap output.
+The handoff document carries the open GCP questions from the requirements (G1–G4, G8, and G9), the values below, and the commands. The issuer URL is `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`; it's fixed for this account and is also a bootstrap output.
 
 | Value | Production | Development |
 | - | - | - |
@@ -874,7 +874,7 @@ The GCP team also needs to check:
 - The `sts.googleapis.com`, `iamcredentials.googleapis.com`, and `aiplatform.googleapis.com` APIs are enabled.
 - If the org policy `constraints/iam.workloadIdentityPoolProviders` is set, it lists this account's exact issuer URL before the providers are created. `https://sts.amazonaws.com` doesn't cover it (G2).
 - VPC Service Controls, if they're on, allow the shared services VPC's egress IPs (measured by verification step 1) or these identities (G2).
-- The Claude models the gateway offers, all 4.7 or later, are enabled with enough quota on the `us` endpoint (G4, G7).
+- The Claude models the gateway offers, all 4.7 or later, are enabled on the `us` endpoint (G4). The design assumes Google's published default quotas there.
 
 ### IdP owners (`docs/handoff-idp.md`)
 
@@ -922,7 +922,7 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 | RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
 | Production database lost or unusable (both Multi-AZ copies, or corruption) | Signed-in developers keep working for the 300-second readiness grace period. After that, every task fails `/readyz`, the ALB has no healthy targets, and the whole service is down until the database is replaced | No-healthy-targets alarm, RDS failure event | Within 1 hour (Requirement 15): restore the latest backup with point-in-time recovery, or let Terraform create a new empty instance. Then restart the tasks so they run migrations and reconnect. Developers whose sign-in was in progress sign in again |
 | One Google region serving the `us` endpoint fails | Google routes `us` requests to another US region | None needed | Automatic, inside Google |
-| The whole `us` endpoint errors, a model family's quota runs out, or Google rejects the credential | With the Bedrock fallback on: requests continue through Bedrock, and spend moves to the AWS bill. With it off: inference returns `5xx`, `429`, or `401`/`403` | Bedrock fallback alarm (warning); gateway 5xx alarm if Bedrock also fails | Find the Vertex AI cause in the gateway log: wait for Google, ask the GCP team for more quota (G7), or fix the federation binding. Traffic returns to Vertex AI on its own once it recovers |
+| The whole `us` endpoint errors, a model family's quota runs out, or Google rejects the credential | With the Bedrock fallback on: requests continue through Bedrock, and spend moves to the AWS bill. With it off: inference returns `5xx`, `429`, or `401`/`403` | Bedrock fallback alarm (warning); gateway 5xx alarm if Bedrock also fails | Find the Vertex AI cause in the gateway log: wait for Google, ask the GCP team for a quota increase, or fix the federation binding. Traffic returns to Vertex AI on its own once it recovers |
 | Bedrock also fails, or throttles | Inference returns the last error, as with no fallback | Gateway 5xx alarm | Same as above. Bedrock quotas are per account and region; request an increase in Service Quotas if it throttles during a long Vertex AI outage |
 | `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour. Then, with the Bedrock fallback on, requests move to Bedrock and tasks keep serving. With it off, inference returns 502, and the refresher health check stops the task after 30 min | `TOKEN_REFRESH_FAILED` alarm (critical); Bedrock fallback alarm (warning) | Fix the policy or egress. The task restarts on its own |
 | Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
@@ -1031,4 +1031,4 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |
 | All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |
 | Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |
-| Vertex AI quota too low for the developer count | Low to medium. Google's published `us` defaults are 1,000 to 1,500 requests per minute per model family, but a project's quota can be lower | The GCP team reports the project's actual `us` quotas before go-live (G7). Claude Code retries `429` responses, which absorbs short bursts |
+| Vertex AI quota too low for the developer count | Low. The design assumes Google's published `us` defaults, 1,000 to 1,500 requests per minute per model family, by decision on November 23, 2026. A project's quota can be lower than the default | Claude Code retries `429` responses, which absorbs short bursts. A lasting shortfall moves requests to Bedrock, and the fallback alarm fires. Then ask the GCP team to check the project's quota and request an increase |
