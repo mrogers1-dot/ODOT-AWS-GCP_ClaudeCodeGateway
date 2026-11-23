@@ -108,8 +108,14 @@ environments:
       vertex_project_id: null            # G8
       workload_identity_provider_id: claude-gateway-prod
       service_account_email: null        # G3: the existing Vertex AI service account
-      vertex_region: null                # G4
-      vertex_failover_region: null       # G5, G6. "" if no second location is available
+      vertex_region: us                  # the US multi-region endpoint, never global (Requirements 5.1, 5.9)
+    # Requirement 5.8: Claude 4.7 or later only, because the us endpoint serves nothing older.
+    # The gateway exposes only this list (auto_include_builtin_models: false).
+    models:
+      allowed: null                      # G4, G8: the GCP build's models, each older one replaced by the newest enabled model of its family
+      default_opus: null                 # G4, G8: the opus alias, and the model new sessions start on
+      default_sonnet: null               # G4, G8: the sonnet alias
+      default_haiku: null                # G4, G8: the haiku alias. Each default must also be in allowed
     use_customer_managed_key: true
 
   dev:
@@ -144,6 +150,10 @@ environments:
       vertex_project_id: null            # G3, G8: same project as Production unless the GCP team adds one
       workload_identity_provider_id: claude-gateway-dev
       service_account_email: null        # G3: a separate Development service account
-      vertex_region: null                # G4
-      vertex_failover_region: ""         # Development has no failover upstream by design
+      vertex_region: us                  # same as Production
+    models:                              # same as Production, so testers get the same models
+      allowed: null                      # G4, G8
+      default_opus: null                 # G4, G8
+      default_sonnet: null               # G4, G8
+      default_haiku: null                # G4, G8
     use_customer_managed_key: true

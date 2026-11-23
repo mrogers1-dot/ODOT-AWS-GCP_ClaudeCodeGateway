@@ -98,6 +98,39 @@ locals {
     [for env, e in local.envs : { name = "${env} logs", days = try(e.logs.retention_days, null) }],
   )
   bad_retention = [for r in local.retention_values : r.name if !try(contains(local.cloudwatch_retention_days, r.days), false)]
+
+  # Requirements 5.1 and 5.9: the Vertex AI US multi-region endpoint, never global.
+  vertex_primary     = { for env, e in local.envs : env => try(e.gcp.vertex_region, null) }
+  bad_vertex_primary = [for env, r in local.vertex_primary : "${env}: ${r}" if r != null && r != "us"]
+
+  # Requirement 5.8: every model developers can use is Claude 4.7 or later, because the us
+  # endpoint serves nothing older. Model IDs look like claude-opus-4-8, claude-fable-5, or
+  # claude-sonnet-4-5@20250929; an ID in any other form is rejected too.
+  model_id_pattern = "^claude-(opus|sonnet|haiku|fable)-([0-9]+)(?:-([0-9]{1,2}))?(?:[-@][0-9]{8})?$"
+  allowed_models   = { for env, e in local.envs : env => try(coalescelist(tolist(e.models.allowed), []), []) }
+  env_models = distinct(flatten([
+    for env, e in local.envs : [
+      for id in concat(
+        local.allowed_models[env],
+        [for k in ["default_opus", "default_sonnet", "default_haiku"] : try(e.models[k], null)],
+      ) : "${env}: ${id}" if id != null
+    ]
+  ]))
+  # For each "env: id", the regex captures [family, major, minor]; null if the ID doesn't match.
+  model_parts = { for m in local.env_models : m => try(regex(local.model_id_pattern, split(": ", m)[1]), null) }
+  old_models = [for m, v in local.model_parts : m if !try(
+    tonumber(v[1]) > 4 || (tonumber(v[1]) == 4 && tonumber(coalesce(v[2], "0")) >= 7),
+    false
+  )]
+
+  # Requirement 5.10: sessions start on, and background tasks use, the default models, so
+  # each one must be in the allowed list or those requests get 400.
+  defaults_not_allowed = flatten([
+    for env, e in local.envs : [
+      for k in ["default_opus", "default_sonnet", "default_haiku"] : "${env} ${k}: ${e.models[k]}"
+      if try(e.models[k] != null && !contains(local.allowed_models[env], e.models[k]), false)
+    ]
+  ])
 }
 
 output "result" {
@@ -170,6 +203,18 @@ output "result" {
   precondition {
     condition     = length(local.bad_retention) == 0
     error_message = "Log retention must be a value CloudWatch Logs accepts (for example 30) for: ${join(", ", local.bad_retention)}."
+  }
+  precondition {
+    condition     = length(local.bad_vertex_primary) == 0
+    error_message = "Not valid gcp.vertex_region: ${join("; ", local.bad_vertex_primary)}. It must be null or us, the Vertex AI US multi-region endpoint, never global (Requirements 5.1 and 5.9)."
+  }
+  precondition {
+    condition     = length(local.old_models) == 0
+    error_message = "Not valid models: ${join("; ", local.old_models)}. Every model must be a Claude model at version 4.7 or later, such as claude-opus-4-8 or claude-haiku-5-5, because the us endpoint serves nothing older (Requirement 5.8)."
+  }
+  precondition {
+    condition     = length(local.defaults_not_allowed) == 0
+    error_message = "Not valid default models: ${join("; ", local.defaults_not_allowed)}. Each default model must also be in models.allowed (Requirement 5.10)."
   }
   precondition {
     condition     = length(local.bad_digests) == 0

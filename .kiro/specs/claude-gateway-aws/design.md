@@ -27,7 +27,7 @@ This design follows Anthropic's [AWS worked example](https://code.claude.com/doc
 | 2 HTTPS and certificate | [Certificate](#certificate), [Load balancer](#load-balancer) |
 | 3 Container hosting | [ECS service and task](#ecs-service-and-task), [Container images](#container-images) |
 | 4 PostgreSQL | [Database](#database) |
-| 5 Vertex AI access | [D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar), [Egress](#egress) |
+| 5 Vertex AI access | [D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar), [D6](#d6-production-availability-24-tasks-across-azs-multi-az-rds), [gateway.yaml](#gatewayyaml), [Egress](#egress) |
 | 6 IdP sign-in | [gateway.yaml](#gatewayyaml), [Egress](#egress), [IdP owners](#idp-owners-docshandoff-idpmd) |
 | 7 Secrets | [Secrets](#secrets) |
 | 8 Least privilege | [IAM](#iam), [Network](#network), [D7](#d7-one-customer-managed-kms-key-per-environment) |
@@ -149,7 +149,7 @@ Every certificate change makes each developer accept Claude Code's trust prompt 
 
 Google's built-in AWS credential source reads the EC2 instance metadata service, which Fargate does not provide. Instead:
 
-1. The account turns on IAM outbound identity federation once. AWS then hosts an account-specific OIDC issuer (`https://<id>.tokens.sts.global.api.aws`) with public discovery and JWKS documents. Both environments share this issuer.
+1. The account turns on IAM outbound identity federation once (done on November 23, 2026). AWS then hosts an account-specific OIDC issuer, `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`, with public discovery and JWKS documents. Both environments share this issuer.
 2. The GCP team creates a Workload Identity pool with one OIDC provider per environment. Each provider trusts the issuer and accepts only `sub == arn:aws:iam::577881328002:role/claude-gateway-<env>-task` for its environment.
 3. The sidecar calls `sts:GetWebIdentityToken` every 15 minutes, asking for a 3600-second, RS256-signed token whose audience is its environment's provider. It writes the token to a shared task volume. RS256 is required because Google accepts only RS256 or ES256, and AWS offers ES384 or RS256.
 4. The gateway uses `auth: {}`. `GOOGLE_APPLICATION_CREDENTIALS` points at an `external_account` credential file whose `credential_source.file` is the token path. The credential then impersonates the environment's Vertex AI service account.
@@ -189,7 +189,7 @@ Inside this account, no single task, AZ, or database host can take Production do
 - **Compute:** at least 2 tasks at all times. The ECS scheduler spreads Fargate tasks across the two app subnets, and AZ rebalancing is turned on, so there's one task in each AZ at the minimum. Autoscaling adds up to 2 more tasks under load. If one task or one AZ fails, the remaining task keeps serving while ECS starts a replacement in the healthy AZ.
 - **Load balancer:** the ALB runs in both load balancer subnets and only routes to healthy targets.
 - **Database:** a Multi-AZ DB instance keeps a synchronous standby in a second AZ. RDS fails over automatically on host, storage, or AZ failure, usually in one to two minutes. The gateway's `store.readiness_grace_seconds: 300` keeps tasks in service during the failover. Developers who are already signed in keep working, because bearer tokens validate locally and session refreshes don't touch the store ([outage behavior](https://code.claude.com/docs/en/claude-apps-gateway-deploy)). New sign-ins wait until the failover finishes.
-- **Upstream:** a second Vertex AI upstream (another region or `global`) is listed after the primary when the models are enabled there (GCP questions G4–G6). The gateway fails over on `5xx`, `429`, and timeouts.
+- **Upstream:** both environments use the Vertex AI `us` multi-region endpoint, which routes each request to an available US region, so losing one Google region needs no failover upstream. There's no second location to fail over to inside the US: Claude 4.7 and later are served only at `us`, `eu`, and `global`, and `global` isn't used (Requirement 5.9). If the `us` endpoint itself fails or runs out of quota, inference fails until it recovers; Amazon Bedrock as a fallback is open question U3. Developers can use only Claude 4.7 and later (Requirement 5.8), so `us` serves every model and there's one upstream.
 
 The **Multi-AZ DB cluster** (two readable standbys, failover in about 35 seconds) was not chosen. It needs at least an `m`- or `r`-class instance at about $250+/month per node, and its faster failover adds little here because the gateway already rides through a normal Multi-AZ failover.
 
@@ -250,7 +250,8 @@ Environment settings:
 | Enhanced Monitoring | 60 s | Off |
 | Log retention (CloudWatch Logs and ALB access logs) | 30 days | 30 days |
 | Alert recipients | `matthew.rogers@dot.ohio.gov` on critical and warning | `matthew.rogers@dot.ohio.gov` on critical and warning |
-| Vertex AI upstreams | Primary + failover | Primary only |
+| Vertex AI upstream | `us` only (Requirement 5.1) | Same as Production |
+| Models | Claude 4.7 and later only, from `models` in the settings file (Requirement 5.8) | Same as Production, so testers get the same models |
 | OIDC client | Existing registration from the GCP build | New registration (GCP question G9) |
 | Google service account | Existing Vertex service account | Separate service account, if the GCP team agrees (G3) |
 
@@ -475,23 +476,35 @@ store:
   readiness_grace_seconds: 300
 
 upstreams:
-  - name: vertex-primary
+  - name: vertex-us
     provider: vertex
-    region: ${vertex_region}          # e.g. us-east5
+    region: ${vertex_region}          # us: the US multi-region endpoint (Requirements 5.1, 5.9)
     project_id: ${gcp_project_id}
     auth: {}                          # ADC → GOOGLE_APPLICATION_CREDENTIALS (external_account)
-%{ if vertex_failover_region != "" ~}
-  - name: vertex-failover             # tried on 5xx, 429, 401/403, 404, or timeout from the primary
-    provider: vertex
-    region: ${vertex_failover_region} # another region with the models enabled, or global
-    project_id: ${gcp_project_id}
-    auth: {}
-%{ endif ~}
 
-${managed_block}                      # managed.policies etc., copied from the GCP build, plus in every
-                                      # policy's env: OTEL_LOG_USER_PROMPTS, OTEL_LOG_ASSISTANT_RESPONSES,
-                                      # OTEL_LOG_TOOL_DETAILS, OTEL_LOG_TOOL_CONTENT, and
-                                      # OTEL_LOG_RAW_API_BODIES set to "0" (Requirement 9.8)
+# Requirements 5.8 and 5.10: only Claude 4.7 and later, which the us endpoint serves.
+# Any other model gets 400 "not in the operator's model allowlist".
+auto_include_builtin_models: false
+models:
+%{ for id in models.allowed ~}
+  - id: ${id}                         # built-in IDs, so vertex-us gets the provider's default ID. If boot
+                                      # rejects an entry without upstream_model, map vertex-us to the same ID
+%{ endfor ~}
+
+${managed_block}                      # managed.policies etc., copied from the GCP build, with:
+                                      # - any model older than 4.7 replaced (Requirement 5.11)
+                                      # - a match: {} catch-all, added if the GCP build has none and then
+                                      #   holding only these keys (Requirements 5.12, 5.13), with
+                                      #   enforceAvailableModels: true (Requirement 5.10). No model key:
+                                      #   every policy would inherit it, including one whose list leaves
+                                      #   out Opus. Sessions start on ANTHROPIC_DEFAULT_OPUS_MODEL instead,
+                                      #   or inside the policy's list when that excludes it
+                                      # - in every policy's env: ANTHROPIC_DEFAULT_OPUS_MODEL,
+                                      #   ANTHROPIC_DEFAULT_SONNET_MODEL, and ANTHROPIC_DEFAULT_HAIKU_MODEL
+                                      #   from models.default_*, and OTEL_LOG_USER_PROMPTS,
+                                      #   OTEL_LOG_ASSISTANT_RESPONSES, OTEL_LOG_TOOL_DETAILS,
+                                      #   OTEL_LOG_TOOL_CONTENT, and OTEL_LOG_RAW_API_BODIES set to "0"
+                                      #   (Requirement 9.8)
 
 # No admin: block, so the gateway enforces no spend limits (Requirement 12.4)
 ```
@@ -572,7 +585,20 @@ All three use the environment's KMS key and a 7-day recovery window. Each enviro
 }
 ```
 
-**Account setting (shared):** `aws_iam_outbound_web_identity_federation` turns on outbound federation in the bootstrap stack. It's off today. The issuer URL is a bootstrap output.
+**Account setting (shared):** outbound federation was turned on with the AWS CLI on November 23, 2026, so the GCP team could have the issuer URL early. The bootstrap stack adopts it rather than creating it:
+
+```hcl
+import {
+  to = aws_iam_outbound_web_identity_federation.this
+  id = "577881328002"
+}
+
+resource "aws_iam_outbound_web_identity_federation" "this" {
+  lifecycle { prevent_destroy = true }   # destroying this resource turns federation off for the whole account
+}
+```
+
+The first bootstrap plan must show an import and no changes. The issuer URL, the resource's `issuer_identifier`, is a bootstrap output.
 
 **Audit trail:** the account's existing multi-region trail, `DASOIT-Cloudtrail`, logs all read and write management events to the Control Tower log bucket. It records every Terraform apply, deployment, and secret read for both environments (Requirement 8.5), so this project creates no trail.
 
@@ -587,7 +613,7 @@ Destinations the tasks reach from the app subnets, the same for both environment
 | `sts.us-east-2.amazonaws.com` | 443 | token-refresher | Every 15 min |
 | `sts.googleapis.com` | 443 | gateway | About hourly (token exchange) |
 | `iamcredentials.googleapis.com` | 443 | gateway | About hourly (service account impersonation) |
-| `<region>-aiplatform.googleapis.com` for each Vertex region used, or `aiplatform.googleapis.com` for `global` | 443 | gateway | Every inference request |
+| `aiplatform.us.rep.googleapis.com` (the `us` endpoint) | 443 | gateway | Every inference request |
 | IdP discovery, JWKS, token, and userinfo hosts (from `oidc.issuer`) | 443 | gateway | Boot and each sign-in or refresh |
 | `api.ecr.us-east-2.amazonaws.com`, `577881328002.dkr.ecr.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start |
 | `prod-us-east-2-starport-layer-bucket.s3.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start, through the S3 gateway endpoint (stays inside AWS) |
@@ -643,7 +669,7 @@ infra/
     main.tf                     # S3 state bucket (versioned, SSE, public access block, TLS-only policy)
                                 # ECR repos + lifecycle rules
                                 # Inspector for ECR + enhanced continuous registry scanning
-                                # aws_iam_outbound_web_identity_federation
+                                # aws_iam_outbound_web_identity_federation (imported, prevent_destroy)
     outputs.tf                  # state bucket, repo URLs, outbound_issuer_url
   network/                      # shared; applied once after bootstrap; state key claude-gateway/network.tfstate
     backend.tf  providers.tf  versions.tf  settings.tf      # settings.tf reads config/settings.yaml
@@ -695,15 +721,15 @@ docs/
 | `network` | VPC CIDR, AZ IDs, subnet CIDRs per tier, flow log retention | `network` |
 | `images` | Pinned Claude Code version and AWS CLI image tag | `build.ps1` scripts |
 | `gcp`, `oidc` | Workload identity pool, pool project number, identity provider issuer | Environments |
-| `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings, log retention, alert addresses, OIDC client ID, Vertex AI project, provider, service account, and regions | That environment's stack only |
+| `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings, log retention, alert addresses, OIDC client ID, Vertex AI project, provider, service account, and region, and the allowed and default models | That environment's stack only |
 
 How it works:
 
 - Each root stack decodes the file once, for example `local.settings = yamldecode(file("${path.root}/../../../config/settings.yaml"))` in `infra/envs/prod`, and passes only the sections it needs.
 - An environment stack reads only its own section under `environments`, so editing Development's settings can't change Production's plan.
-- `null` means "not decided yet", and the comment next to it names the open question that decides it. A stack refuses to apply while a value it needs is `null`. `""` means "deliberately none", as in Development's `vertex_failover_region`.
+- `null` means "not decided yet", and the comment next to it names the open question that decides it. A stack refuses to apply while a value it needs is `null`. `""` means "deliberately none".
 - No secrets go in the file. `config/validate.ps1` fails on any key that looks like one.
-- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that Production keeps at least 2 tasks and a Multi-AZ database; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
+- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that Production keeps at least 2 tasks and a Multi-AZ database; that `vertex_region` is `us`, never `global`; that every model in `models` is Claude 4.7 or later, in a recognized ID form, and that each default model is in `models.allowed`; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
 
 ### Terraform state
 
@@ -766,14 +792,14 @@ Settings-only changes (in `config/settings.yaml`) and module code changes follow
 
 ### GCP team (`docs/handoff-gcp.md`)
 
-The handoff document carries GCP questions G1–G9 from the requirements, the values below, and the commands. We provide the issuer URL from the bootstrap output.
+The handoff document carries the open GCP questions from the requirements (G1–G4 and G7–G9), the values below, and the commands. The issuer URL is `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`; it's fixed for this account and is also a bootstrap output.
 
 | Value | Production | Development |
 | - | - | - |
 | AWS task role (federation subject) | `arn:aws:iam::577881328002:role/claude-gateway-prod-task` | `arn:aws:iam::577881328002:role/claude-gateway-dev-task` |
 | Workload identity provider ID | `claude-gateway-prod` | `claude-gateway-dev` |
 | Service account | Existing Vertex service account | New service account, for example `claude-gateway-dev@<project>.iam.gserviceaccount.com` (G3) |
-| Vertex AI locations | Primary and failover (G4–G6) | Primary |
+| Vertex AI endpoint and models | `us` multi-region only, Claude 4.7 and later only (G4) | Same as Production |
 
 Commands, run once per environment with `ENV`, `SA_EMAIL`, and `PROJECT_ID` set for that environment:
 
@@ -785,7 +811,7 @@ gcloud iam workload-identity-pools create aws-dot-web-internal \
 # Per environment: ENV=prod or ENV=dev
 gcloud iam workload-identity-pools providers create-oidc "claude-gateway-${ENV}" \
   --project="$PROJECT_ID" --location=global --workload-identity-pool=aws-dot-web-internal \
-  --issuer-uri="<OUTBOUND_ISSUER_URL>" \
+  --issuer-uri="https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws" \
   --attribute-mapping="google.subject=assertion.sub" \
   --attribute-condition="assertion.sub == 'arn:aws:iam::577881328002:role/claude-gateway-${ENV}-task'"
 
@@ -798,9 +824,9 @@ The GCP team also needs to check:
 
 - Each service account has `roles/aiplatform.user` on its Vertex AI project.
 - The `sts.googleapis.com`, `iamcredentials.googleapis.com`, and `aiplatform.googleapis.com` APIs are enabled.
-- The org policy `constraints/iam.workloadIdentityPoolProviders` allows the AWS issuer, if it's set (G2).
+- If the org policy `constraints/iam.workloadIdentityPoolProviders` is set, it lists this account's exact issuer URL before the providers are created. `https://sts.amazonaws.com` doesn't cover it (G2).
 - VPC Service Controls, if they're on, allow the shared services VPC's egress IPs (measured by verification step 1) or these identities (G2).
-- The Claude models and quotas are in place in each location the gateway uses (G4–G7).
+- The Claude models the gateway offers, all 4.7 or later, are enabled with enough quota on the `us` endpoint (G4, G7).
 
 ### IdP owners (`docs/handoff-idp.md`)
 
@@ -847,7 +873,8 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 | Bad release | Caught in Development before promotion. If it reaches Production, new tasks fail boot (the gateway fails closed on config, Postgres, OIDC) and old tasks keep serving | Development verification; circuit breaker and deployment-failed event | Fix and rebuild; automatic rollback in Production |
 | RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
 | Production database lost or unusable (both Multi-AZ copies, or corruption) | Signed-in developers keep working for the 300-second readiness grace period. After that, every task fails `/readyz`, the ALB has no healthy targets, and the whole service is down until the database is replaced | No-healthy-targets alarm, RDS failure event | Within 1 hour (Requirement 15): restore the latest backup with point-in-time recovery, or let Terraform create a new empty instance. Then restart the tasks so they run migrations and reconnect. Developers whose sign-in was in progress sign in again |
-| Primary Vertex AI region errors or throttles | Production requests fail over to the second upstream | Gateway logs, 5xx alarm if both fail | Automatic, when `gcp.vertex_failover_region` is set |
+| One Google region serving the `us` endpoint fails | Google routes `us` requests to another US region | None needed | Automatic, inside Google |
+| The whole `us` endpoint errors, or a model family's quota runs out | Inference for the affected models returns `5xx` or `429` in both environments. There's no failover upstream (Requirement 5.9 rules out `global`) | Gateway 5xx alarm, gateway logs | Wait for Google, or ask the GCP team for more quota (G7). Amazon Bedrock as a fallback is open question U3 |
 | `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour, then inference returns 502 | `TOKEN_REFRESH_FAILED` alarm; the refresher health check marks the task unhealthy after 30 min | Fix the policy or egress. The task restarts on its own |
 | Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
 | Transit Gateway attachment not associated or propagated, or a Netops route change | No traffic in or out: developers can't connect, tasks can't pull images or reach Google | Verification step 1; in operation, no-healthy-targets and deployment-failed alarms | DOT Netops fixes the route tables |
@@ -866,6 +893,7 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
 5. **Discovery:** `curl https://<hostname>/.well-known/oauth-authorization-server` returns `issuer` equal to the environment's Public URL, with a trusted certificate.
 6. **Store:** `curl -X POST https://<hostname>/oauth/device_authorization` returns a `user_code` and `verification_uri`.
 7. **End to end:** a developer runs `/login`, signs in, and gets a model response. CloudWatch shows the request, and GCP shows Vertex AI usage from the environment's service account.
+   - **Models (Requirement 11.9):** in a new session, without picking a model, the first request succeeds, and the session title appears, which shows a background task succeeded. `/model` lists only the `models.allowed` entries, and a request on each default model succeeds. A direct request with `"model": "claude-haiku-4-5"` returns `400` naming the operator's model allowlist, and the gateway log shows no `404` from `vertex-us`. The tester's `GET /managed/settings` response includes `enforceAvailableModels: true`, the three `ANTHROPIC_DEFAULT_*_MODEL` values, and the five `OTEL_LOG_*` values from the catch-all (Requirement 5.12).
    - **No content in logs (Requirement 9.10):** the developer sends a prompt containing a unique marker, for example `marker-<random 16 characters>`. A CloudWatch Logs Insights search for the marker across the environment's ECS, RDS, and flow log groups returns nothing, and neither does a search of that day's ALB access logs in S3. The task definition's `GATEWAY_YAML` value, which `terraform plan` and the ECS console both show, sets the five `OTEL_LOG_*` variables to `"0"` in every managed settings policy.
 8. **Long stream:** a prompt that causes extended thinking with more than 60 s between output tokens completes without a dropped-stream error.
 9. **Access control:** a request from outside the state prefix list is refused (security group), and an inbound check from the internet fails. A Development task can't connect to Production's database endpoint on 5432.
@@ -874,7 +902,6 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
     - Stop one task with `aws ecs stop-task` while a developer streams on the other. Only requests on the stopped task drop, and the service returns to 2 healthy tasks.
     - Run `aws rds reboot-db-instance --force-failover` while a signed-in developer sends requests. Their inference keeps working, and new sign-ins resume after the failover.
     - Raise the minimum to 4, confirm 4 healthy targets across AZs, then return it to 2. No errors occur.
-    - If `gcp.vertex_failover_region` is set, point the primary at a region without the models in a test revision and confirm requests succeed through the failover upstream.
 12. **Restore drill (before Production go-live, Requirement 15.5):** time two database replacements against the 1-hour target. Neither touches live Production, and neither crosses between environments (Requirement 13.7):
     - **Backup restore, inside Production's boundary:** restore Production's latest automated backup to a separate instance in the data subnets, with Production's database security group and KMS key. Start a one-off task from Production's task definition, with its roles and security group, not attached to the load balancer, pointed at the restored instance. Confirm it boots, then delete the task and the instance.
     - **New empty database, in Development:** use `terraform apply -replace` on Development's RDS instance. Confirm the gateway creates its schema at boot and a tester can sign in.
@@ -932,7 +959,7 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 
 | Risk | Likelihood | Handling |
 | - | - | - |
-| An Organization policy blocks `iam:EnableOutboundWebIdentityFederation` or `sts:GetWebIdentityToken` | Low. An IAM policy simulation on November 23, 2026 found both allowed by IAM and SCPs; it doesn't cover resource control policies | Bootstrap and the Development federation spike run first and confirm it for real. Escalate to the Organization admins (management account `538276462496`) if denied |
+| An Organization policy blocks `sts:GetWebIdentityToken` | Low. An IAM policy simulation on November 23, 2026 found it allowed by IAM and SCPs; it doesn't cover resource control policies. `iam:EnableOutboundWebIdentityFederation` is confirmed: turning federation on succeeded the same day | The Development federation spike runs first and confirms it for real. Escalate to the Organization admins (management account `538276462496`) if denied |
 | The gateway doesn't accept a file-sourced `external_account` credential through `auth: {}` | Low. Anthropic's troubleshooting docs describe `external_account` files | The spike runs `claude gateway` with the credential file and a Vertex `count_tokens` call before the full rollout |
 | Egress or DNS filtering blocks Google or the IdP | Low. Netops confirmed nothing blocks them | The network check (verification step 1) and the federation spike confirm it before any environment is deployed |
 | Netops routing for the new attachment is delayed | Medium | The network stack and Netops handoff go first. Image builds and GCP federation setup proceed in parallel; only environment deployment waits |
@@ -942,10 +969,11 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | A change reaches Production before Development | Medium. Accepted for now (Requirement 8.10) | Release process, separate state files, plan review, and CloudTrail. Pin Production to module release tags in Git. A pipeline with required approvals ([D9](#d9-two-environments-in-one-account)) would enforce the order |
 | A mistake in one environment's policies exposes the other (shared account and VPC) | Low | Per-environment security groups, IAM policies, and KMS keys; verification step 9 tests database isolation. Both environments stay in one account by decision, so these layers are the boundary |
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
-| Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
+| The gateway rejects `region: us` | Low. Claude Code itself accepts `us` and uses `aiplatform.us.rep.googleapis.com`, and the gateway is the same program, but the gateway docs show only `global` and single regions | The federation spike (verification step 3) runs `claude gateway` against `us` first. If it fails, set the upstream's `base_url` to `https://aiplatform.us.rep.googleapis.com` and test again |
+| No upstream failover outside Google's `us` routing | Medium. A consequence of keeping processing in the US (Requirement 5.9) | Google's multi-region routing covers one region failing. A whole-endpoint outage or exhausted quota stops inference until it recovers. Amazon Bedrock in this account is the candidate fallback (U3) |
 | Netskope decrypts developer traffic to the gateway | Low. It re-signs internet HTTPS such as GitHub, but left the internal Netops ALB's certificate alone when tested on November 23, 2026 | Verification step 5 (trusted certificate) and step 7 (sign-in) confirm it from a developer laptop. If Netskope does decrypt, request a do-not-decrypt exception for both hostnames |
 | Production sign-in is open to more people than intended | Unknown until G8. Production copies the GCP build's access rule (Requirement 6.9) | Record who the rule allows before go-live. If it admits everyone in the email domain, assigning the Production registration to one IdP group in the IdP narrows it without a code change |
 | One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |
 | All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |
 | Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |
-| Vertex AI quota too low for the developer count | Medium | GCP team checks quotas before go-live (G7). The gateway's `429` handling and failover upstream absorb short bursts |
+| Vertex AI quota too low for the developer count | Low to medium. Google's published `us` defaults are 1,000 to 1,500 requests per minute per model family, but a project's quota can be lower | The GCP team reports the project's actual `us` quotas before go-live (G7). Claude Code retries `429` responses, which absorbs short bursts |

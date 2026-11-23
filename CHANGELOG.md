@@ -8,6 +8,20 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Decided
 
+- Both environments use the Vertex AI `us` multi-region endpoint and never `global`, so model requests are processed in the US (Requirements 5.1 and 5.9). Without `global` there's no upstream failover beyond Google's own routing across US regions; Amazon Bedrock stays open as U3.
+- Developers can use only Claude 4.7 and later, the models the `us` endpoint serves, so each environment has one upstream (Requirement 5.8). The gateway refuses any other model, and new sessions and background tasks start on allowed defaults (Requirement 5.10). Any older model in the GCP build's configuration is replaced with the newest enabled model of the same family (Requirement 5.11). A `us-east5` second upstream for older models was considered and dropped.
+- Both environments' managed settings include a `match: {}` catch-all policy, so a developer who matches no other policy still gets the default models, `enforceAvailableModels: true`, and the content-logging settings. If the GCP build has none, the one added sets only those keys and grants no extra access (Requirements 5.12 and 5.13).
+- GCP questions answered from Google's documentation (November 23, 2026):
+  - **G5 (second location):** answered. Claude 4.7 and later are served only at `us`, `eu`, and `global`, and `us` already routes across US regions.
+  - **G6 (`global` and data residency):** answered by not using `global`. Requests to `global` can be processed outside the US.
+  - **G2, G4, and G7** were narrowed: the exact org policy value needed, which models to report, and the exact quota metrics to read.
+- The RAM share was re-read: eight network resources, unchanged, and none of them relates to Google Cloud.
+- Outbound identity federation was turned on before the bootstrap stack exists, so the GCP team can configure their side now. The bootstrap stack imports the setting and protects it with `prevent_destroy`, because destroying the resource would turn federation off for the whole account.
+
+### Infrastructure
+
+- The user turned on IAM outbound identity federation in DOT-Web-Internal with the AWS CLI. It's this project's first change in AWS. The account's issuer is `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`; its discovery document and key set are publicly reachable and offer RS256. The issuer is now in the requirements (G1, G2), the D3 description, and the GCP handoff commands, in place of the placeholder.
+
 - AZ1 and AZ2 are a design decision, not a question for Netops: AZ1 is `use2-az1` and AZ2 is `use2-az2` (`us-east-2a` and `us-east-2b` in this account). Netops' labels name the two halves of the `/23`, following the layout of their own VPC (`10.231.120.0/24` and `10.231.121.0/24`).
 - Netops questions resolved from the RAM share, AWS, and workstation tests (November 23, 2026):
   - **N5 (AZ meaning):** withdrawn. The AZs are this design's choice.
@@ -47,6 +61,11 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Changed
 
+- Requirement 5.1 now names the `us` endpoint, and Requirement 5.8 replaced Production's conditional failover upstream with the Claude 4.7 floor. Requirements 5.9 (no `global` endpoint), 5.10 (model allowlist enforcement and allowed defaults), 5.11 (replacing older models), 5.12 and 5.13 (the catch-all policy), and 11.9 (model verification) were added, and 6.5 now excepts those changes from carrying the GCP build over unchanged. Requirement 5.8 also says an alias such as `sonnet` counts as the model its default resolves to. The requirements now have 128 acceptance criteria.
+- Settings: `vertex_region` is `us` in both environments. `vertex_failover_region` was removed, and each environment has a new `models` block (`allowed`, `default_opus`, `default_sonnet`, `default_haiku`), pending G4 and G8. 24 values remain pending.
+- `config/validate.ps1` now rejects any `vertex_region` other than `us`; any model older than Claude 4.7 or in an unrecognized ID form; and any default model missing from `models.allowed`. Tested with copies that set `global`, `claude-haiku-4-5`, `claude-sonnet-4-5@20250929`, `claude-3-5-sonnet`, and a default missing from the list (all rejected), and with a 4.7+ list and with every model value `null` (accepted).
+- Design: `gateway.yaml` has one `us` upstream, `auto_include_builtin_models: false`, a `models:` list from the settings file, and managed-settings defaults. Egress (`aiplatform.us.rep.googleapis.com`), D6 upstream availability, D9, the GCP handoff, failure modes, and verification step 7 follow. New risks cover the gateway rejecting `region: us`, which hasn't been tested yet, and having no upstream failover.
+- New confirmed-environment entries: Vertex AI endpoints for Claude, models offered, model allowlist enforcement, data residency, default quotas, and the federation org policy.
 - The network diagram now shows the selected design: two AZs, the assigned CIDR blocks, four subnet tiers, and egress through the shared services VPC. It's dated November 23, 2026.
 - `diagrams/export-pdf.ps1` now waits for each output file and stops with an error if one isn't written. Earlier runs could finish while leaving an old PNG in place.
 - RDS is pinned to PostgreSQL major version 18, the current default in us-east-2.
