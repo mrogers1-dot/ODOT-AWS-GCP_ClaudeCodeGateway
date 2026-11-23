@@ -34,6 +34,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - `config/settings.yaml`, with every decided value and `null` placeholders naming the open question for each undecided one.
 - `config/validate.ps1` and `config/validate/main.tf`. They check the settings file with Terraform's YAML parser for secret-like keys, invalid or overlapping CIDR blocks, AZ count, hostnames, email addresses, task counts, session length, log retention, and image digests, and list pending values. Tested against the real file (passes, 19 pending) and against five broken copies (all rejected).
 - README sections on configuration and alerts.
+- `.kiro/specs/claude-gateway-aws/check-ears.ps1`, which checks that every acceptance criterion uses an EARS pattern and reports the criterion count per requirement.
 
 ### Changed
 
@@ -44,6 +45,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - The total cost estimate is now about $275–293 per month, including about $40–46 for shared items (the network and Inspector scanning).
 - ECR scan-on-push is replaced by Inspector enhanced scanning, and the release process's promotion step now checks findings first.
 - The design no longer uses `.tfvars` files. Stacks read `config/settings.yaml`, and releases set image digests there.
+- The requirements review is complete. 34 of the 122 acceptance criteria were rewritten into EARS form without changing their meaning or numbering. Criteria 9.5 (telemetry) and 15.4 (region-wide outage) became real requirements in place, so references to 9.6–9.10 and 15.5 still match.
 
 ### Removed
 

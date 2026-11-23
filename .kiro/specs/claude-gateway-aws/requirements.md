@@ -136,7 +136,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 3. THE load balancer SHALL be internal and IPv4-only, with no public IP address and no inbound path from the internet. A dual-stack load balancer is not allowed, because its AAAA records fail Claude Code's private-address check.
 4. THE endpoint SHALL accept inbound traffic only on TCP 443, and only from the state network ranges in the DOT Netops shared prefix list.
 5. THE gateway SHALL set `access_control.allow_cidrs` to the same state network ranges.
-6. Each hostname SHALL be published as a CNAME in state DNS pointing to its environment's load balancer DNS name. A records pointing at load balancer IP addresses SHALL NOT be used, because an Application Load Balancer's IP addresses change.
+6. THE DNS record for each hostname SHALL be a CNAME in state DNS pointing to its environment's load balancer DNS name, not an A record pointing at load balancer IP addresses, because an Application Load Balancer's IP addresses change.
 
 ### Requirement 2: HTTPS and certificate
 
@@ -150,7 +150,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 4. THE endpoint SHALL NOT redirect requests to the gateway's device-authorization or token endpoints, because Claude Code does not follow redirects on those requests.
 5. THE gateway SHALL set `listen.public_url` to its environment's Public URL.
 6. WHEN a certificate is renewed or replaced THEN the operations team SHALL be notified, because every developer sees Claude Code's certificate trust prompt again after a rotation.
-7. Each certificate SHALL be an ACM public certificate validated by a DNS CNAME record in public DNS, so ACM renews it automatically.
+7. THE certificate for each hostname SHALL be an ACM public certificate validated by a DNS CNAME record in public DNS, so ACM renews it automatically.
 
 ### Requirement 3: Container hosting
 
@@ -160,7 +160,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 1. THE gateway SHALL run on Amazon ECS with AWS Fargate, in the Connected VPC's app subnets, with no public IP assigned to tasks.
 2. THE container image SHALL be built from a pinned Claude Code release (native Linux glibc binary), verified against the release's signed manifest, and stored in a private Amazon ECR repository with immutable tags and Amazon Inspector scanning (Requirement 8.11). Task definitions SHALL reference images by digest.
-3. IN Production, THE ECS service SHALL keep at least two healthy tasks running at all times, spread across both Availability Zones, so that losing one task or one Availability Zone does not stop the service. Scale-to-zero is not allowed in either environment, because the gateway runs OIDC discovery at boot.
+3. WHERE the environment is Production, THE ECS service SHALL keep at least two healthy tasks running at all times, spread across both Availability Zones, so that losing one task or one Availability Zone does not stop the service. THE ECS service SHALL NOT scale to zero in either environment, because the gateway runs OIDC discovery at boot.
 4. WHEN a task fails the `GET /readyz` health check THEN the load balancer SHALL stop sending it traffic and ECS SHALL replace it.
 5. THE load balancer idle timeout SHALL be longer than the gateway's 15-second stream keepalive. Anthropic's AWS example uses 3600 seconds.
 6. THE load balancer SHALL relay streaming (server-sent events) responses without buffering them.
@@ -186,7 +186,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 7. WHEN the database fails over to its standby or is briefly unavailable THEN tasks SHALL keep passing health checks for a grace period (`store.readiness_grace_seconds`) longer than a Multi-AZ failover, so signed-in developers keep working.
 8. THE database password SHALL NOT rotate automatically, because the gateway reads it only at boot. Rotation SHALL be a runbook procedure that restarts the tasks.
 9. THE database SHALL have CloudWatch Database Insights (Standard mode) turned on and SHALL export PostgreSQL logs to CloudWatch Logs.
-10. Minor engine upgrades SHALL apply automatically during a weekly maintenance window outside state business hours. Development's window SHALL come before Production's, so an upgrade reaches Development first.
+10. THE database SHALL apply minor engine upgrades automatically during a weekly maintenance window outside state business hours, with Development's window before Production's, so an upgrade reaches Development first.
 
 ### Requirement 5: Upstream access to Vertex AI
 
@@ -209,15 +209,15 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 #### Acceptance Criteria
 
-1. Production SHALL use the existing OIDC client registration with redirect URI `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`.
-2. Development SHALL use its own OIDC client registration with redirect URI `<Development Public URL>/oauth/callback`, assigned only to the platform team and named testers.
+1. WHERE the environment is Production, THE gateway SHALL use the existing OIDC client registration with redirect URI `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`.
+2. WHERE the environment is Development, THE gateway SHALL use its own OIDC client registration with redirect URI `<Development Public URL>/oauth/callback`, assigned only to the platform team and named testers.
 3. THE gateway tasks SHALL be able to reach the IdP's discovery, JWKS, token, and userinfo endpoints, whether the IdP is on the internet or on the state network.
 4. WHEN a developer runs `/login` in Claude Code v2.1.195 or later THEN the device sign-in flow SHALL complete and later inference requests SHALL succeed through the gateway.
 5. THE group-to-model access rules and managed settings from the GCP build SHALL carry over unchanged, unless the team requests changes.
 6. THE gateway SHALL set `session.ttl_hours` to 1 in both environments, so a developer removed from the IdP loses gateway access within one hour.
 7. THE OIDC configuration SHALL request refresh tokens (the `offline_access` scope or the IdP's equivalent), so Claude Code renews sessions without asking developers to sign in again each hour.
 8. IF the IdP cannot issue refresh tokens THEN the platform team SHALL revisit the session length before Production go-live, because developers would otherwise sign in every hour.
-9. Production SHALL allow sign-in for the same users the GCP build allows, carried over unchanged: the users and groups its IdP registration is assigned to, its `oidc.allowed_email_domains` setting, and its group rules. WHEN Luke shares the GCP build configuration (G8) THEN, before Production go-live, this document SHALL record who that configuration allows to sign in.
+9. WHERE the environment is Production, THE gateway SHALL allow sign-in for the same users the GCP build allows, carried over unchanged: the users and groups its IdP registration is assigned to, its `oidc.allowed_email_domains` setting, and its group rules. WHEN Luke shares the GCP build configuration (G8) THEN, before Production go-live, this document SHALL record who that configuration allows to sign in.
 
 ### Requirement 7: Secrets and configuration
 
@@ -225,8 +225,8 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 #### Acceptance Criteria
 
-1. Each environment's JWT signing secret (at least 32 bytes of entropy), OIDC client secret, and database password SHALL be stored in AWS Secrets Manager and injected into its tasks through the ECS task definition `secrets` field.
-2. No secret value SHALL be shared between environments.
+1. THE deployment SHALL store each environment's JWT signing secret (at least 32 bytes of entropy), OIDC client secret, and database password in AWS Secrets Manager, and SHALL inject them into that environment's tasks through the ECS task definition `secrets` field.
+2. THE deployment SHALL NOT share any secret value between environments.
 3. THE container images, `gateway.yaml`, Terraform code, Terraform state, and logs SHALL NOT contain secret values.
 4. THE `gateway.yaml` template SHALL be kept in version control and deployed only through Terraform.
 5. THE runbook SHALL document how to rotate the JWT secret (add the new secret first, wait `session.ttl_hours`, remove the old one), the OIDC client secret, and the database password.
@@ -237,15 +237,15 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 #### Acceptance Criteria
 
-1. Each environment's network path SHALL use three security groups: the load balancer accepts 443 from the state network prefix list, the tasks accept 8080 only from that environment's load balancer, and the database accepts 5432 only from that environment's tasks.
+1. THE network path of each environment SHALL use three security groups: the load balancer accepts 443 from the state network prefix list, the tasks accept 8080 only from that environment's load balancer, and the database accepts 5432 only from that environment's tasks.
 2. THE ECS task execution role SHALL have only ECR pull for the gateway's repositories, CloudWatch Logs write to its environment's log group, and read access to its environment's secrets.
 3. THE ECS task role SHALL have only `sts:GetWebIdentityToken`, limited to its environment's Google audience, RS256 signing, and a maximum token lifetime of 3600 seconds.
-4. No IAM role, security group, or key policy SHALL give one environment access to the other environment's database, secrets, keys, or logs.
-5. Changes to the task definition, images, and gateway configuration SHALL be made only through Terraform, and CloudTrail SHALL record them.
-6. ECS Exec SHALL be turned off in Production.
-7. Each environment's logs, database, secrets, and alert topics SHALL be encrypted at rest with that environment's own customer-managed KMS key, with automatic rotation turned on. State policy doesn't require customer-managed keys; they're a design choice (see the design document). ECR images SHALL use AES-256 encryption, because the repositories are shared between environments and the images contain no secrets. Load balancer access logs SHALL use S3-managed encryption, the only option Elastic Load Balancing supports for log delivery.
-8. Containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
-9. Every resource that supports tags SHALL carry the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
+4. THE IAM roles, security groups, and key policies SHALL NOT give one environment access to the other environment's database, secrets, keys, or logs.
+5. THE task definitions, images, and gateway configuration SHALL be changed only through Terraform, and CloudTrail SHALL record each change.
+6. WHERE the environment is Production, THE ECS service SHALL have ECS Exec turned off.
+7. THE deployment SHALL encrypt each environment's logs, database, secrets, and alert topics at rest with that environment's own customer-managed KMS key, with automatic rotation turned on. THE ECR repositories SHALL use AES-256 encryption, because they're shared between environments and the images contain no secrets. THE load balancer access logs SHALL use S3-managed encryption, the only option Elastic Load Balancing supports for log delivery. State policy doesn't require customer-managed keys; they're a design choice (see the design document).
+8. THE containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
+9. THE deployment SHALL tag every resource that supports tags with the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
 10. WHEN an operator applies a change to Production THEN they SHALL apply it with the `AdministratorAccess` permission set from their workstation, only after reviewing the `terraform plan` output and only after the same change passed verification in Development (Requirement 13.4–13.5). Nothing in AWS enforces this order; the release process, plan review, and CloudTrail are the controls. A deployment pipeline with required approvals, or a dedicated Production deployer permission set, is deferred.
 11. THE project's ECR repositories (`claude-gateway*`) SHALL use Amazon Inspector enhanced scanning with continuous rescanning, so stored images are checked again when new vulnerabilities are published.
 12. WHEN Inspector reports an active Critical or High finding on an image in the project's repositories THEN a notification SHALL go to Production's warning topic.
@@ -262,12 +262,12 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 2. THE ECS cluster SHALL have Container Insights turned on.
 3. THE deployment SHALL alarm on: no healthy load balancer targets, fewer healthy targets than the minimum, elevated 5xx responses, fewer running tasks than the minimum, token refresh failures, and RDS CPU, free storage, memory, and connection count thresholds.
 4. WHEN an alarm fires, a certificate is renewed, an ECS deployment fails, or RDS reports a failover, failure, or low-storage event THEN a notification SHALL go to that environment's critical or warning SNS topic. Each topic's email recipients SHALL be set in `config/settings.yaml`. Today every topic in both environments sends to `matthew.rogers@dot.ohio.gov`.
-5. Forwarding gateway telemetry over OTLP is optional and not part of the first release unless requested.
+5. THE first release SHALL NOT forward gateway telemetry over OTLP unless the project owner requests it.
 6. THE load balancer SHALL write access logs to a dedicated S3 bucket with public access blocked and a retention period matching the log retention policy.
-7. In both environments, no log or telemetry destination SHALL record prompt, response, or tool content. Logs and telemetry SHALL hold only metadata: who, when, model, upstream, token counts, latency, and status.
+7. THE logs and telemetry destinations in both environments SHALL NOT record prompt, response, or tool content, and SHALL hold only metadata: who, when, model, upstream, token counts, latency, and status.
 8. THE managed settings the gateway delivers SHALL set `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, and `OTEL_LOG_RAW_API_BODIES` to `0`, and SHALL NOT turn any of them on.
 9. IF a telemetry destination is added later (criterion 5) THEN it SHALL receive only the metadata in criterion 7.
-10. Verification SHALL confirm that a prompt containing a unique marker string, sent through each environment, appears in none of that environment's log groups or load balancer access logs.
+10. THE verification SHALL confirm that a prompt containing a unique marker string, sent through each environment, appears in none of that environment's log groups or load balancer access logs.
 
 ### Requirement 10: Infrastructure as code
 
@@ -275,11 +275,11 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 #### Acceptance Criteria
 
-1. Every AWS resource this spec creates SHALL be defined in Terraform. No state bucket exists yet, so this project SHALL create one in DOT-Web-Internal: versioned, encrypted, public access blocked, TLS-only, and protected from deletion, with S3-native state locking.
-2. Both environments SHALL be built from one shared Terraform module. They SHALL differ only in their sections of `config/settings.yaml` (Requirement 10.6) and, once the code is tagged in Git, in the module version Production pins. Each SHALL have its own Terraform state file.
+1. THE project SHALL define every AWS resource this spec creates in Terraform. Because no state bucket exists yet, THE project SHALL create one in DOT-Web-Internal: versioned, encrypted, public access blocked, TLS-only, and protected from deletion, with S3-native state locking.
+2. THE Terraform code SHALL build both environments from one shared module. The environments SHALL differ only in their sections of `config/settings.yaml` (Requirement 10.6) and, once the code is tagged in Git, in the module version Production pins. Each SHALL have its own Terraform state file.
 3. The Transit Gateway, prefix lists, Resolver rules, and Route 53 Profile belong to DOT Netops. This code SHALL reference them by ID and SHALL NOT modify them. The Connected VPC SHALL be created by this project's network stack (Requirement 14).
 4. WHEN the code is applied with the required inputs THEN it SHALL produce a working environment without manual console steps, except steps that need other teams (Transit Gateway routing, DNS records, GCP federation, IdP registrations) and entering the OIDC client secret.
-5. Destroying an environment SHALL remove only the resources that environment's code created. The RDS instance and load balancer SHALL require an explicit override to delete.
+5. WHEN an environment is destroyed THEN Terraform SHALL remove only the resources that environment's code created, and SHALL require an explicit override to delete the RDS instance and load balancer.
 6. THE project's non-secret settings for every stack and both environments SHALL live in one file, `config/settings.yaml`, which each Terraform stack reads. A value not yet decided SHALL be `null`, and a stack SHALL refuse to apply while a value it needs is `null`. WHEN the file is edited THEN `config/validate.ps1` SHALL be run, and it SHALL fail on secret-like keys and on invalid or inconsistent values, and list the values still pending.
 
 ### Requirement 11: Verification and handoff
@@ -288,13 +288,13 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 #### Acceptance Criteria
 
-1. Verification SHALL confirm that each hostname resolves only to private addresses from a state network machine.
-2. Verification SHALL confirm that `GET /.well-known/oauth-authorization-server` returns an `issuer` equal to the environment's Public URL.
-3. Verification SHALL confirm that `POST /oauth/device_authorization` succeeds, which shows PostgreSQL is reachable and writable.
-4. Verification SHALL confirm that a developer completes `/login` and gets a model response through Vertex AI.
-5. Verification SHALL confirm that a streaming response with a silent period longer than 60 seconds completes without being dropped by the load balancer.
+1. THE verification SHALL confirm that each hostname resolves only to private addresses from a state network machine.
+2. THE verification SHALL confirm that `GET /.well-known/oauth-authorization-server` returns an `issuer` equal to the environment's Public URL.
+3. THE verification SHALL confirm that `POST /oauth/device_authorization` succeeds, which shows PostgreSQL is reachable and writable.
+4. THE verification SHALL confirm that a developer completes `/login` and gets a model response through Vertex AI.
+5. THE verification SHALL confirm that a streaming response with a silent period longer than 60 seconds completes without being dropped by the load balancer.
 6. THE handoff SHALL include developer setup instructions (minimum Claude Code version, the gateway URL settings, the certificate fingerprint, and `NO_PROXY` guidance) and a runbook covering releases, upgrades, secret rotation, certificate renewal, scaling, database replacement (from a backup or with a new empty instance), full environment rebuild, and teardown.
-7. Before Production go-live, resilience tests SHALL confirm that: stopping one task does not interrupt service beyond requests in flight on that task; a forced RDS Multi-AZ failover (reboot with failover) does not fail signed-in developers' inference requests; and a scale-out from 2 to 4 tasks and back completes without errors.
+7. THE resilience tests SHALL confirm, before Production go-live, that: stopping one task does not interrupt service beyond requests in flight on that task; a forced RDS Multi-AZ failover (reboot with failover) does not fail signed-in developers' inference requests; and a scale-out from 2 to 4 tasks and back completes without errors.
 8. WHEN DOT Netops reports the Transit Gateway routing complete THEN, before either environment is deployed, verification SHALL confirm that a test task in the app subnets reaches the internet over TCP 443 and resolves a `dot.state.oh.us` name through the shared Resolver rule.
 
 ### Requirement 12: Size and cost
@@ -316,9 +316,9 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 
 1. THE deployment SHALL consist of two independent environments, Production and Development, both in DOT-Web-Internal (`577881328002`). Each SHALL have its own ECS cluster and service, load balancer, certificate, hostname, RDS instance, secrets, IAM roles, security groups, KMS key, log groups, alarms, SNS topics, and Terraform state.
 2. THE environments SHALL use these hostnames: Production `claude-gateway.internal.dot.state.oh.us`, Development `claude-gateway-dev.internal.dot.state.oh.us`.
-3. Each environment SHALL use its own OIDC client registration and its own Google federation trust (task role ARN, workload identity provider, and service account).
-4. Container images SHALL be built once, pushed to shared ECR repositories, and deployed to Development by digest. Production SHALL run only image digests that passed verification in Development.
-5. Terraform module and configuration changes SHALL be applied to Development and verified before they are applied to Production.
+3. THE deployment SHALL give each environment its own OIDC client registration and its own Google federation trust (task role ARN, workload identity provider, and service account).
+4. THE build SHALL create each container image once, push it to the shared ECR repositories, and deploy it to Development by digest. WHERE the environment is Production, THE ECS service SHALL run only image digests that passed verification in Development.
+5. WHEN a Terraform module or configuration change is made THEN the operator SHALL apply it to Development and verify it there before applying it to Production.
 6. THE environments SHALL use these sizes and settings:
 
 | Setting | Production | Development |
@@ -333,7 +333,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 | Users | All developers | Platform team and named testers |
 | Resilience tests (Requirement 11.7) | Required before go-live | Not required |
 
-7. Development SHALL NOT be able to reach Production's database, secrets, or KMS key, and the reverse.
+7. THE network and IAM boundaries SHALL NOT let Development reach Production's database, secrets, or KMS key, or let Production reach Development's.
 
 ### Requirement 14: Network
 
@@ -362,8 +362,8 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 1. IF Production fails in a way that automatic recovery does not fix, such as loss of the database or a need to rebuild the environment from Terraform, THEN the platform team SHALL restore service in us-east-2 within 1 hour.
 2. THE recovery plan SHALL NOT set a data-loss target, because the database holds only pending sign-ins and rate-limit counters. Recovery MAY use a new, empty database, which the gateway prepares with its own migrations at boot.
 3. IF gateway spend limits are turned on later THEN the platform team SHALL revisit criterion 2, because spend counters would then live in the database.
-4. A region-wide outage of us-east-2 SHALL be out of scope, because this account's DOT Netops connection is in us-east-2 and running in another region would need Netops connectivity there first.
-5. Before Production go-live, a restore drill SHALL time both replacement methods against the 1-hour target without affecting live service and without crossing between environments (Requirement 13.7): restoring Production's latest backup to a separate instance inside Production's network and IAM boundary, and replacing Development's database with a new empty instance through Terraform.
+4. THE recovery plan SHALL cover failures within us-east-2 only. A region-wide outage of us-east-2 is out of scope, because this account's DOT Netops connection is in us-east-2 and running in another region would need Netops connectivity there first.
+5. THE restore drill SHALL, before Production go-live, time both replacement methods against the 1-hour target without affecting live service and without crossing between environments (Requirement 13.7): restoring Production's latest backup to a separate instance inside Production's network and IAM boundary, and replacing Development's database with a new empty instance through Terraform.
 
 ## Open questions
 

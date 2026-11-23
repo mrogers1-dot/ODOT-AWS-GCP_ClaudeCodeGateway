@@ -8,7 +8,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 
 | Phase | Status |
 | - | - |
-| Requirements | Drafted. Review in progress |
+| Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Not started |
 | Build | Not started. Nothing has been created in AWS |
@@ -50,7 +50,8 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
-│   └── design.md                      Design, decisions D1–D10, costs, risks, verification
+│   ├── design.md                      Design, decisions D1–D10, costs, risks, verification
+│   └── check-ears.ps1                 Checks every acceptance criterion is in EARS form
 └── diagrams/
     ├── network-topology-option1.mmd   Diagram source (Mermaid)
     ├── network-topology-option1.pdf   Exported diagram
@@ -92,7 +93,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | GCP team (with Luke) | G1–G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, Vertex AI locations and failover, the `global` endpoint, quotas, the GCP build files, and a Development OIDC registration |
 | DOT Netops | N1: egress public IPs<br>N3: Transit Gateway route table association and propagation, and state firewall changes<br>N5: what "AZ1" and "AZ2" mean<br>N6: Netskope do-not-decrypt exceptions for the gateway hostnames |
 | Project owner | U2: values for the `Owner` and `CostCenter` tags<br>U3 (optional): Amazon Bedrock as a fallback model provider |
-| Requirements review | In progress, one question at a time. The session length question is answered |
+| Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
 
 ## Configuration
 
