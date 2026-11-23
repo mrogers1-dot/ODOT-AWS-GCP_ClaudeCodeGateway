@@ -487,6 +487,8 @@ upstreams:
 %{ endif ~}
 
 ${managed_block}                      # managed.policies etc., copied unchanged from the GCP build
+
+# No admin: block, so the gateway enforces no spend limits (Requirement 12.4)
 ```
 
 The password goes in `store.password`, not in the URL. Following Anthropic's note, no `sslrootcert` parameter is added to the URL; the RDS CA comes from `NODE_EXTRA_CA_CERTS`.
@@ -929,6 +931,7 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
 | Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |
 | All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |
 | Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |
 | Vertex AI quota too low for the developer count | Medium | GCP team checks quotas before go-live (G7). The gateway's `429` handling and failover upstream absorb short bursts |

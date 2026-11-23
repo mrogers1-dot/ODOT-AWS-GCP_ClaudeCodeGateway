@@ -54,6 +54,7 @@ The request asks for four things:
 | Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
 | Alert recipients | `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments. Individual address chosen over distribution lists | User (November 23, 2026) |
+| Spend limits | None. No gateway spend limits and no GCP budget alert; Vertex AI spend is reviewed from the monthly GCP bill (Requirement 12.4) | User (November 23, 2026) |
 | Settings file | All non-secret settings live in `config/settings.yaml`, checked by `config/validate.ps1` (Requirement 10.6) | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
 | Image scanning | Amazon Inspector is off in this account, and ECR uses basic scanning. This project turns on Inspector for ECR, with continuous scanning of its `claude-gateway*` repositories (Requirement 8.11). A policy simulation found the needed actions allowed | User, AWS CLI (November 23, 2026) |
@@ -298,6 +299,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 1. THE design document SHALL include an itemized monthly cost estimate for each environment and a combined total.
 2. THE deployment SHALL reuse the shared DOT Netops resources (Transit Gateway, central egress, prefix lists, Resolver rules, Route 53 Profile). It SHALL NOT create a NAT gateway, internet gateway, or VPC interface endpoints, and its only Transit Gateway resource SHALL be the one VPC attachment.
 3. THE design SHALL state the chosen availability settings and the cost of the next size up for Production compute and database.
+4. THE gateway SHALL run without spend limits (no `admin` block in `gateway.yaml`), and this project SHALL NOT set up a GCP budget alert. Vertex AI spend is reviewed from the monthly GCP bill. IF spend limits are turned on later THEN Requirement 15.3 SHALL apply.
 
 ### Requirement 13: Production and Development environments
 

@@ -78,6 +78,7 @@ The design plans `infra/` (Terraform), `images/` (container builds), and `docs/`
 | Production change control | Operators with `AdministratorAccess`, after plan review and Development verification. A pipeline with approvals is deferred | Requirement 8.10 |
 | Image security | Amazon Inspector continuous scanning, alerts on Critical and High findings, and a promotion block. Any future language-package installs go through the ODOT Socket Firewall | Requirements 8.11–8.14 |
 | Recovery | Restore Production within 1 hour in us-east-2. A region-wide outage is out of scope | Requirement 15 |
+| Spend limits | None. Vertex AI spend is reviewed from the monthly GCP bill | Requirement 12.4 |
 | Log retention | 30 days | Requirement 13.6 |
 
 ## Open items
