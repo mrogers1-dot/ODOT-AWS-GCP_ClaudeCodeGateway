@@ -51,7 +51,8 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
 │   ├── design.md                      Design, decisions D1–D10, costs, risks, verification
-│   └── check-ears.ps1                 Checks every acceptance criterion is in EARS form
+│   ├── check-ears.ps1                 Checks every acceptance criterion is in EARS form
+│   └── check-question-refs.ps1        Checks that open-question references point at open questions
 └── diagrams/
     ├── network-topology-option1.mmd   Diagram source (Mermaid)
     ├── network-topology-option1.pdf   Exported diagram
@@ -91,7 +92,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | Owner | Items |
 | - | - |
 | GCP team (with Luke) | G1–G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, Vertex AI locations and failover, the `global` endpoint, quotas, the GCP build files, and a Development OIDC registration |
-| DOT Netops | N1: egress public IPs<br>N3: Transit Gateway route table association and propagation, and state firewall changes<br>N5: what "AZ1" and "AZ2" mean<br>N6: Netskope do-not-decrypt exceptions for the gateway hostnames |
+| DOT Netops | N3: one request, sent after the network is built: associate and propagate the new Transit Gateway attachment, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
 | Project owner | U2: values for the `Owner` and `CostCenter` tags<br>U3 (optional): Amazon Bedrock as a fallback model provider |
 | Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
 

@@ -8,6 +8,12 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Decided
 
+- AZ1 and AZ2 are a design decision, not a question for Netops: AZ1 is `use2-az1` and AZ2 is `use2-az2` (`us-east-2a` and `us-east-2b` in this account). Netops' labels name the two halves of the `/23`, following the layout of their own VPC (`10.231.120.0/24` and `10.231.121.0/24`).
+- Netops questions resolved from the RAM share, AWS, and workstation tests (November 23, 2026):
+  - **N5 (AZ meaning):** withdrawn. The AZs are this design's choice.
+  - **N6 (Netskope):** Netskope left the internal Netops ALB (`sfw.dot.state.oh.us`) with its own Amazon-issued certificate, so no exception is expected. Verification step 5 confirms this for the gateway.
+  - **N1 (egress IPs):** measured by the network check from inside the VPC, and needed only if GCP question G2 finds VPC Service Controls.
+  - **N3:** now a request, not a question. A traceroute shows the state network doesn't route `10.231.230.0/23` to AWS until Netops associates and propagates the attachment.
 - Network option 1: this project builds its own VPC in DOT-Web-Internal and attaches it to the DOT Netops Transit Gateway.
 - Two Availability Zones are enough.
 - DOT Netops assigned `10.231.230.0/23`: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 (Netops question N3, partly answered).
@@ -35,6 +41,9 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - `config/validate.ps1` and `config/validate/main.tf`. They check the settings file with Terraform's YAML parser for secret-like keys, invalid or overlapping CIDR blocks, AZ count, hostnames, email addresses, task counts, session length, log retention, and image digests, and list pending values. Tested against the real file (passes, 19 pending) and against five broken copies (all rejected).
 - README sections on configuration and alerts.
 - `.kiro/specs/claude-gateway-aws/check-ears.ps1`, which checks that every acceptance criterion uses an EARS pattern and reports the criterion count per requirement.
+- `.kiro/specs/claude-gateway-aws/check-question-refs.ps1`, which checks that every reference to an open question (G, N, or U) in the requirements, design, README, settings file, and diagram source points at a question that's still open.
+- Confirmed-environment entries for the Netops reference service (`sfw.dot.state.oh.us`), the Netops VPC layout, state network routing, egress IPs, and the AZ decision.
+- Design evidence that DOT Netops already runs the CNAME-to-internal-ALB pattern (decision D1), and a network check that resolves `sfw.dot.state.oh.us`, records the egress IP, and tests inbound routing.
 
 ### Changed
 

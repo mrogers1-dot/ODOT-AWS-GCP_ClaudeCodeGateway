@@ -127,6 +127,8 @@ sequenceDiagram
 
 You can create CNAME records, so state DNS points each environment's hostname at its ALB's DNS name (`internal-claude-gateway-<env>-<id>.us-east-2.elb.amazonaws.com`). That name resolves to the ALB's private IPs from anywhere, which passes Claude Code's private-address check.
 
+DOT Netops already runs this pattern in production. `sfw.dot.state.oh.us` (Socket Firewall) is a state DNS CNAME to an internal ALB in the Netops VPC (`10.231.120.0/23`), with an ACM public certificate. From the admin workstation it resolves to private IPs, answers on 443, and keeps its own certificate even with Netskope running.
+
 An NLB with fixed private IPs would only be needed for A records. It would add a second load balancer, or move TLS to the gateway with `listen.tls`, which brings certificate handling into the task. Not needed here.
 
 ### D2. Certificates: ACM public certificates for the exact hostnames
@@ -256,7 +258,7 @@ Environment settings:
 
 The account had no VPC, and you chose option 1: this project builds one rather than using subnets shared from a Netops VPC.
 
-- **Address space:** `10.231.230.0/23`, assigned by DOT Netops, with `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2. Subnets are placed by AZ ID (`use2-az1`, `use2-az2`) rather than AZ name, because AZ names map to different physical zones in each account (Netops question N5 confirms).
+- **Address space:** `10.231.230.0/23`, assigned by DOT Netops, with `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2. Subnets are placed by AZ ID (`use2-az1`, `use2-az2`) rather than AZ name, because AZ names map to different physical zones in each account. AZ1 and AZ2 are the two halves of Netops' allocation; which zones they go in is this design's choice (requirements assumption 8).
 - **Two AZs:** you confirmed two are enough. They're the minimum for the ALB and for RDS Multi-AZ. At Production's minimum of 2 tasks, losing an AZ leaves one task serving until ECS starts a replacement in the other AZ, usually within a minute or two.
 - **Four subnet tiers per AZ**, each with its own route table, so each tier reaches only what it needs:
   - **App:** gateway tasks for both environments. These are the only subnets with an internet route.
@@ -592,7 +594,7 @@ Destinations the tasks reach from the app subnets, the same for both environment
 | `secretsmanager.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start |
 | `logs.us-east-2.amazonaws.com` | 443 | Fargate agent | Continuous |
 
-Google sees requests from the shared services VPC's public IPs (Netops question N1). If the GCP project uses VPC Service Controls, those IPs or the federated identities need an access level (G2).
+Google sees requests from the shared services VPC's public IPs, which verification step 1 measures. If the GCP project uses VPC Service Controls, those IPs or the federated identities need an access level (G2).
 
 ### Observability
 
@@ -797,7 +799,7 @@ The GCP team also needs to check:
 - Each service account has `roles/aiplatform.user` on its Vertex AI project.
 - The `sts.googleapis.com`, `iamcredentials.googleapis.com`, and `aiplatform.googleapis.com` APIs are enabled.
 - The org policy `constraints/iam.workloadIdentityPoolProviders` allows the AWS issuer, if it's set (G2).
-- VPC Service Controls, if they're on, allow the shared services VPC's egress IPs (from Netops, N1) or these identities (G2).
+- VPC Service Controls, if they're on, allow the shared services VPC's egress IPs (measured by verification step 1) or these identities (G2).
 - The Claude models and quotas are in place in each location the gateway uses (G4–G7).
 
 ### IdP owners (`docs/handoff-idp.md`)
@@ -812,7 +814,7 @@ The four records from [DNS](#dns), plus how to check them: `nslookup <hostname>`
 
 ### DOT Netops (`docs/handoff-netops.md`)
 
-Netops questions N1, N3, N5, and N6 from the requirements, and this request, sent after the network stack is applied:
+Netops request N3 from the requirements, sent after the network stack is applied. It's the only thing this project needs from Netops; the other questions were answered from the RAM share and network tests.
 
 | Item | Value |
 | - | - |
@@ -833,7 +835,7 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 - Testers set `forceLoginGatewayUrl` to the Development URL instead, in their user settings only. MDM always points at Production.
 - The published SHA-256 certificate fingerprint for each environment, to compare at the first-connect prompt.
 - If the machine uses an HTTPS proxy, add both hostnames to `NO_PROXY`, so certificate pin checks aren't skipped.
-- State machines run Netskope, which re-signs inspected HTTPS with `ca.stateofohio.goskope.com`. Both gateway hostnames need a Netskope do-not-decrypt exception (Netops question N6). Otherwise the trust prompt shows Netskope's certificate instead of the gateway's, and sign-in can fail with a certificate-mismatch error.
+- State machines run Netskope, which re-signs internet HTTPS with `ca.stateofohio.goskope.com`. In testing it left the internal Netops ALB's own certificate alone, so no exception is expected for the gateway. If verification step 5 shows a Netskope certificate on either gateway hostname, ask the Netskope administrators for a do-not-decrypt exception for both. Otherwise the trust prompt shows Netskope's certificate, and sign-in can fail with a certificate-mismatch error.
 
 ## Failure modes
 
@@ -857,7 +859,7 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 
 These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs on every change. Run the other applicable steps in Development first, then in Production.
 
-1. **Network (once, before either environment, Requirement 11.8):** after Netops confirms routing, run a one-off Fargate task in an app subnet with the AWS CLI image. It must reach `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` over 443, and resolve a known `dot.state.oh.us` name to a private address through the shared Resolver rule. The Transit Gateway attachment must show `available`, and flow logs must show accepted traffic to and from the Transit Gateway subnets.
+1. **Network (once, before either environment, Requirement 11.8):** after Netops confirms routing, run a one-off Fargate task in an app subnet with the AWS CLI image. It must reach `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` over 443, and resolve a known `dot.state.oh.us` name to a private address through the shared Resolver rule. `sfw.dot.state.oh.us` works for this: it should return `10.231.120.232` and `10.231.121.57`. The task also records its public egress IP from `https://checkip.amazonaws.com`, which GCP needs only if G2 finds VPC Service Controls. From a state network machine, `Test-NetConnection 10.231.230.<test task IP> -Port 443` against a temporary listener confirms that inbound routing works. The Transit Gateway attachment must show `available`, and flow logs must show accepted traffic to and from the Transit Gateway subnets.
 2. **Static checks (every change):** `terraform fmt -check`, `terraform validate`, and a reviewed `terraform plan` per stack. An environment plan must show no changes to the network stack or the other environment, and a network plan must show no changes to Netops resources.
 3. **Federation spike (once per environment, before its full stack):** run the token-refresher image as a one-off Fargate task with `claude-gateway-<env>-task`. It gets a token, exchanges it at Google STS, impersonates the environment's service account, and calls Vertex AI `count-tokens:rawPredict`. This confirms the SCPs, the RS256 audience form, the Google bindings, egress, and volume permissions. In Development, also confirm that a token for the Production audience is refused, which shows the IAM condition works.
 4. **DNS:** from a state machine, `Resolve-DnsName <hostname>` returns only RFC 1918 addresses and no AAAA records.
@@ -934,13 +936,14 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | The gateway doesn't accept a file-sourced `external_account` credential through `auth: {}` | Low. Anthropic's troubleshooting docs describe `external_account` files | The spike runs `claude gateway` with the credential file and a Vertex `count_tokens` call before the full rollout |
 | Egress or DNS filtering blocks Google or the IdP | Low. Netops confirmed nothing blocks them | The network check (verification step 1) and the federation spike confirm it before any environment is deployed |
 | Netops routing for the new attachment is delayed | Medium | The network stack and Netops handoff go first. Image builds and GCP federation setup proceed in parallel; only environment deployment waits |
-| Netops' "AZ1" and "AZ2" aren't `use2-az1` and `use2-az2` | Low | Traffic still works, with some cross-AZ hops. Confirm N5 before applying the network stack; subnets can be recreated freely until the environments exist |
+
+
 | An ACM validation CNAME is removed from public DNS | Low | ACM renewal fails, and the certificate eventually expires. ACM's "renewal action required" event alerts the warning topic well before expiry, and the DNS handoff marks the records as permanent |
 | A change reaches Production before Development | Medium. Accepted for now (Requirement 8.10) | Release process, separate state files, plan review, and CloudTrail. Pin Production to module release tags in Git. A pipeline with required approvals ([D9](#d9-two-environments-in-one-account)) would enforce the order |
 | A mistake in one environment's policies exposes the other (shared account and VPC) | Low | Per-environment security groups, IAM policies, and KMS keys; verification step 9 tests database isolation. Both environments stay in one account by decision, so these layers are the boundary |
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
-| Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| Netskope decrypts developer traffic to the gateway | Low. It re-signs internet HTTPS such as GitHub, but left the internal Netops ALB's certificate alone when tested on November 23, 2026 | Verification step 5 (trusted certificate) and step 7 (sign-in) confirm it from a developer laptop. If Netskope does decrypt, request a do-not-decrypt exception for both hostnames |
 | Production sign-in is open to more people than intended | Unknown until G8. Production copies the GCP build's access rule (Requirement 6.9) | Record who the rule allows before go-live. If it admits everyone in the email domain, assigning the Production registration to one IdP group in the IdP narrows it without a code change |
 | One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |
 | All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |

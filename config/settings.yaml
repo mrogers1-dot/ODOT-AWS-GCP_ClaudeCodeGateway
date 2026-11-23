@@ -43,7 +43,7 @@ netops:
 network:
   vpc_name: claude-gateway
   vpc_cidr: 10.231.230.0/23              # assigned by DOT Netops
-  availability_zones:                    # AZ IDs, not names (N5 confirms)
+  availability_zones:                    # AZ IDs, not names. AZ1 = use2-az1, AZ2 = use2-az2 (design decision)
     - id: use2-az1                       # us-east-2a in this account
       cidr: 10.231.230.0/24
       subnets:
