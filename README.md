@@ -43,11 +43,9 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── CHANGELOG.md                       Dated record of every change and decision
 ├── GCP_SourceEmail_Document.txt       The original request
 ├── .aws/config                        AWS CLI sign-in profile for this project (no credentials)
-├── .kiro/
-│   ├── specs/claude-gateway-aws/
-│   │   ├── requirements.md            Requirements, confirmed environment facts, open questions
-│   │   └── design.md                  Design, decisions D1–D10, costs, risks, verification
-│   └── hooks/                         Kiro agent hooks used on this project
+├── .kiro/specs/claude-gateway-aws/
+│   ├── requirements.md                Requirements, confirmed environment facts, open questions
+│   └── design.md                      Design, decisions D1–D10, costs, risks, verification
 └── diagrams/
     ├── network-topology-option1.mmd   Diagram source (Mermaid)
     ├── network-topology-option1.pdf   Exported diagram
@@ -122,13 +120,9 @@ cd diagrams
 
 The script needs Microsoft Edge and internet access, because it loads Mermaid from the jsDelivr CDN. It writes the PDF and PNG next to the source, and stops with an error if either file isn't written.
 
-### Kiro hooks
+### Kiro files
 
-The `.kiro/hooks` folder holds three agent hooks:
-
-- `analyze-requirements` reviews `requirements.md` each time it's saved.
-- `simon-vibe` sets how the agent works on each prompt.
-- `spec-alignment-check` checks requirements, design, and tasks against each other. It's turned off until tasks exist.
+The specs are written with Kiro, which keeps them under `.kiro/specs/`. Only that folder is shared. Everything else under `.kiro/`, such as hooks, steering, and settings, stays on each person's machine, and `.gitignore` excludes it.
 
 ### Keeping the record current
 

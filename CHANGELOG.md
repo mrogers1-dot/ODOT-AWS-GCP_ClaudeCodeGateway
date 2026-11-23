@@ -21,6 +21,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - Results of read-only AWS checks: the AZ name-to-ID mapping, an IAM and SCP policy simulation for the actions this project needs, the existing CloudTrail trail, service quotas, and RDS engine and instance availability.
 - Netops questions N5 (meaning of "AZ1" and "AZ2") and N6 (Netskope do-not-decrypt exceptions for the gateway hostnames).
 - README.md, CHANGELOG.md, and .gitignore, and the first commit for the GitHub repository `mrogers1-dot/ODOT-AWS-GCP_ClaudeCodeGateway`.
+- `.gitignore` rules that keep Kiro's hooks, steering, and settings out of the repository and share only `.kiro/specs/`.
 
 ### Changed
 
@@ -34,6 +35,11 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 - The proxy-only egress alternative and the conditional VPC interface endpoints.
 - User question U1 (network approach), now answered.
+- The three Kiro hook files, removed from the repository but kept locally. They remain in the first commit's history.
+
+### Security
+
+- The GitHub repository was publicly readable for a few minutes after the first push. It was made private the same day, and anonymous requests now return 404. No credentials were in the files; they did include account IDs, network addresses, and the original request email.
 
 ## 2026-11-17
 

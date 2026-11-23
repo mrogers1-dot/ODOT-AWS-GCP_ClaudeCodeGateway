@@ -1,3 +1,7 @@
+# Kiro: hooks, steering, and settings stay on each machine; only the specs are shared
+.kiro/*
+!.kiro/specs/
+
 # AWS CLI: the shared profile in .aws/config is committed; credentials and caches are not
 .aws/credentials
 .aws/sso/
