@@ -13,6 +13,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - DOT Netops assigned `10.231.230.0/23`: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 (Netops question N3, partly answered).
 - Internet egress goes through the Transit Gateway to the Netops shared services VPC. Netops confirmed that nothing blocks Google or the identity provider (N2) and that there's no standard VPC layout to follow (N4).
 - Developer sessions last 1 hour (`session.ttl_hours: 1`), with silent refresh.
+- Production change control stays with operators who have `AdministratorAccess`: they apply from their workstations after plan review and Development verification (Requirement 8.10). A GitHub Actions pipeline with required approvals, and separate deployer permission sets, are deferred.
 
 ### Added
 

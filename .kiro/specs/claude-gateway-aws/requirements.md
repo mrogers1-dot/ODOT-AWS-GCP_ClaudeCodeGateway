@@ -53,6 +53,7 @@ The request asks for four things:
 | Audit logging | Existing multi-region trail `DASOIT-Cloudtrail` is logging all read and write management events. This project creates no trail of its own | AWS CLI |
 | Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
+| Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
 | TLS inspection | HTTPS from the admin workstation goes through Netskope, which re-signs certificates with `ca.stateofohio.goskope.com` (Ohio Department of Administrative Services). Tools that use the Windows certificate store work; tools with their own CA bundle, such as Git's default OpenSSL backend, reject the certificates | Workstation check (November 23, 2026) |
 | RDS | Default PostgreSQL version is 18.3 (parameter group family `postgres18`). `db.t4g.small` and `db.t4g.micro` support Multi-AZ and gp3 storage in all three AZs | AWS CLI |
 | DNS | The user can create CNAME and A records for the gateway hostnames | User |
@@ -235,6 +236,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 7. Each environment's logs, database, secrets, and alert topics SHALL be encrypted at rest with that environment's own customer-managed KMS key, with automatic rotation turned on. State policy doesn't require customer-managed keys; they're a design choice (see the design document). ECR images SHALL use AES-256 encryption, because the repositories are shared between environments and the images contain no secrets. Load balancer access logs SHALL use S3-managed encryption, the only option Elastic Load Balancing supports for log delivery.
 8. Containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
 9. Every resource that supports tags SHALL carry the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
+10. WHEN an operator applies a change to Production THEN they SHALL apply it with the `AdministratorAccess` permission set from their workstation, only after reviewing the `terraform plan` output and only after the same change passed verification in Development (Requirement 13.4–13.5). Nothing in AWS enforces this order; the release process, plan review, and CloudTrail are the controls. A deployment pipeline with required approvals, or a dedicated Production deployer permission set, is deferred.
 
 ### Requirement 9: Observability
 

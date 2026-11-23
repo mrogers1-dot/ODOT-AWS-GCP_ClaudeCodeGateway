@@ -228,7 +228,10 @@ Everything this project builds lives in DOT-Web-Internal (confirmed). Both envir
 | Sign-in | Separate OIDC client registrations. Development's is assigned only to the platform team and testers |
 | Terraform | Separate state files, so applying one environment can't change the other |
 
-Anyone with `AdministratorAccess` in the account can still reach both environments, so Production changes rely on the [release process](#release-process) and plan review rather than separate permissions. If ODOT later wants operators limited to Development, an Identity Center permission set that denies actions on `claude-gateway-prod-*` resources and the Production KMS key would add that.
+Anyone with `AdministratorAccess` in the account can reach both environments. You decided on November 23, 2026 to keep it that way for now (Requirement 8.10): Production changes rely on the [release process](#release-process), plan review, and CloudTrail rather than separate permissions. Two stronger controls were considered and deferred:
+
+- **A GitHub Actions pipeline** that applies Production changes only after a reviewed pull request is approved in a protected `production` environment. Actions would use an AWS role scoped to this project, which it reaches through GitHub's OIDC sign-in.
+- **Separate Identity Center permission sets:** a Production deployer set for named people, and the existing `ReadOnlyPlusLogs` set for everyone else. A set that denies actions on `claude-gateway-prod-*` resources and the Production KMS key would also limit operators to Development.
 
 Both environments share the account's single outbound federation issuer. The GCP trust tells them apart by task role ARN.
 
@@ -881,7 +884,7 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | Netops routing for the new attachment is delayed | Medium | The network stack and Netops handoff go first. Image builds and GCP federation setup proceed in parallel; only environment deployment waits |
 | Netops' "AZ1" and "AZ2" aren't `use2-az1` and `use2-az2` | Low | Traffic still works, with some cross-AZ hops. Confirm N5 before applying the network stack; subnets can be recreated freely until the environments exist |
 | An ACM validation CNAME is removed from public DNS | Low | ACM renewal fails, and the certificate eventually expires. ACM's "renewal action required" event alerts the warning topic well before expiry, and the DNS handoff marks the records as permanent |
-| A change reaches Production before Development | Medium without process | Release process, separate state files, plan review. Pin Production to module release tags once the code is in Git |
+| A change reaches Production before Development | Medium. Accepted for now (Requirement 8.10) | Release process, separate state files, plan review, and CloudTrail. Pin Production to module release tags in Git. A pipeline with required approvals ([D9](#d9-two-environments-in-one-account)) would enforce the order |
 | A mistake in one environment's policies exposes the other (shared account and VPC) | Low | Per-environment security groups, IAM policies, and KMS keys; verification step 9 tests database isolation. Both environments stay in one account by decision, so these layers are the boundary |
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
