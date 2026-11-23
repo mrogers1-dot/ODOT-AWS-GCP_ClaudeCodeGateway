@@ -1,0 +1,368 @@
+# Requirements Document
+
+## Introduction
+
+The team (Luke and colleagues) built a Claude Code gateway in GCP but cannot open it to developers because the State of Ohio network (OIT) has no private connectivity to Google Cloud. Claude Code only connects to a gateway whose hostname resolves to private IP addresses, so the gateway must run somewhere the state network can already reach privately.
+
+This spec covers hosting the gateway in the ODOT AWS account **DOT-Web-Internal**. The account has no VPC yet, so this project creates one in the address block DOT Netops assigned and attaches it to the DOT Netops Transit Gateway, which connects it to the state network and to the internet. The gateway keeps using Google Cloud Vertex AI ("Google Cloud's Agent Platform" in current Anthropic docs) as its model provider, reached over outbound HTTPS.
+
+The service is built as two environments from the same code: **Production**, which all developers use, and **Development**, where gateway upgrades and configuration changes are tested first.
+
+The request asks for four things:
+
+- **Container hosting**: a small serverless container (ECS on Fargate).
+- **Database**: a small managed PostgreSQL database (Amazon RDS).
+- **DNS / IP**: a private address on a connected subnet for `claude-gateway.internal.dot.state.oh.us`.
+- **Outbound access**: HTTPS (TCP 443) from the container to Google Cloud's Vertex AI APIs.
+
+### Source material
+
+- Request email: `GCP_SourceEmail_Document.txt`
+- [Claude apps gateway overview and prerequisites](https://code.claude.com/docs/en/claude-apps-gateway)
+- [Deploy Claude apps gateway on AWS](https://code.claude.com/docs/en/claude-apps-gateway-on-aws) (Anthropic's worked example: ECS Fargate, RDS, Secrets Manager, internal ALB)
+- [Gateway deployment and operations](https://code.claude.com/docs/en/claude-apps-gateway-deploy)
+- [Gateway configuration reference](https://code.claude.com/docs/en/claude-apps-gateway-config)
+- [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound.html)
+- [Google Workload Identity Federation with OIDC providers](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-providers), which names AWS outbound identity federation as a supported source
+
+### Confirmed environment
+
+| Item | Value | Source |
+| - | - | - |
+| AWS account | DOT-Web-Internal, `577881328002` | User |
+| Access | IAM Identity Center, `https://identitycenter.amazonaws.com/ssoins-6684fd954e663537`, `AdministratorAccess` permission set | User, screenshot |
+| Region | `us-east-2` (Ohio) | User |
+| Network share | RAM share "DOT Netops Resources" (`arn:aws:ram:us-east-2:767397785173:resource-share/3486659e-17ef-41a1-9113-6234914cbabc`) from the DOT Netops account `767397785173` | Screenshot |
+| Transit Gateway | `tgw-06ff2337c6cc6fb3e`, owned by `767397785173`. It carries both state network traffic and internet egress. It auto-accepts shared attachments, but default route table association and propagation are off, so DOT Netops must associate and propagate each new attachment by hand | Screenshot, user, AWS CLI (November 16, 2026) |
+| Existing VPCs | No VPC exists in us-east-2 in this account, and there is no Transit Gateway attachment. The only VPC in any region is an unused default VPC in ap-southeast-1 | AWS CLI |
+| Network approach | Option 1: this project creates its own VPC and attaches it to the Transit Gateway | User |
+| VPC address block | `10.231.230.0/23`, assigned by DOT Netops: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 | DOT Netops, via user |
+| Availability Zones | Two | User |
+| Internet egress | Through the Transit Gateway to the DOT Netops "shared services" VPC. The new VPC sends `0.0.0.0/0` to the Transit Gateway and needs no NAT gateway, internet gateway, or VPC interface endpoints | DOT Netops, via user |
+| Egress filtering | Nothing blocks access to Google or the IdP (answers N2) | DOT Netops, via user |
+| VPC standard | DOT Netops has no standard spoke VPC layout to follow (answers N4) | DOT Netops, via user |
+| Prefix list: state network | `pl-0082be12f935f8c02` "odot-corp-subnets-pl": `10.0.0.0/8` (private subnets), `192.168.0.0/16` (edge subnets). Max 10 entries | AWS CLI |
+| Prefix list: route entries | `pl-0bd2aa85f3a91ee09` "odot-pf-rtb-entries": five Netops and security hosts and networks in `10.16.0.0/16`, plus `66.145.237.1/32` (proxyoit.ohio.gov). Max 25 entries | AWS CLI |
+| Prefix lists: Netops VPCs | `pl-0cc9f625d8d2b3f3f` "odot-netops-prod-priv-subnets-pl": `10.231.120.0/24`, `10.231.121.0/24`. `pl-01582017af7f53205` "odot-netops-test-priv-subnets-pl": `10.231.124.0/24`, `10.231.125.0/24` | AWS CLI |
+| Route 53 Resolver rules | `rslvr-rr-bf8731d3e8a64c6f9` "DotDNSServers" forwards `dot.state.oh.us` to `10.16.9.13`, `10.16.1.17`. `rslvr-rr-cb95102f13704e90a` "OitProxy" forwards `proxyoit.ohio.gov` to `10.16.10.73`, `10.16.1.17`. Neither is associated with a VPC in this account | AWS CLI |
+| Route 53 Profile | `rp-6c18176043df4437` "netops-dns": five private hosted zones owned by Netops (their names aren't visible from this account). Not associated with a VPC in this account | AWS CLI |
+| Outbound identity federation | Currently off in this account. The bootstrap stack turns it on | AWS CLI |
+| AZ mapping in this account | `us-east-2a` = `use2-az1`, `us-east-2b` = `use2-az2`, `us-east-2c` = `use2-az3` | AWS CLI (November 23, 2026) |
+| Organization | Member of AWS Organization `o-ixc0lqn4jr` (all features), management account `538276462496`. CloudTrail logs go to an AWS Control Tower log bucket | AWS CLI |
+| Permission checks | An IAM policy simulation of the `AdministratorAccess` role found every key action this project needs allowed by both IAM and the Organization's SCPs, including `iam:EnableOutboundWebIdentityFederation`, `sts:GetWebIdentityToken`, `ec2:CreateTransitGatewayVpcAttachment`, and the Resolver and Route 53 Profile associations. The simulation doesn't cover resource control policies; the federation spike confirms the result for real | AWS CLI |
+| Audit logging | Existing multi-region trail `DASOIT-Cloudtrail` is logging all read and write management events. This project creates no trail of its own | AWS CLI |
+| Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
+| Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
+| TLS inspection | HTTPS from the admin workstation goes through Netskope, which re-signs certificates with `ca.stateofohio.goskope.com` (Ohio Department of Administrative Services). Tools that use the Windows certificate store work; tools with their own CA bundle, such as Git's default OpenSSL backend, reject the certificates | Workstation check (November 23, 2026) |
+| RDS | Default PostgreSQL version is 18.3 (parameter group family `postgres18`). `db.t4g.small` and `db.t4g.micro` support Multi-AZ and gp3 storage in all three AZs | AWS CLI |
+| DNS | The user can create CNAME and A records for the gateway hostnames | User |
+| Certificate | ACM public certificates for the exact hostnames. The user can publish the ACM validation CNAMEs in public DNS. (A `*.dot.state.oh.us` wildcard exists but doesn't cover these hostnames) | User |
+| Log retention | 30 days | User |
+| Tags | The design's recommended tag set | User (deferred to recommendation) |
+| Terraform state | No existing state bucket; this project creates one | User |
+| Google credentials | Federated (no service account keys) | User |
+| Environments | Production and Development | User |
+| Account boundary | Everything this project builds, in both environments, lives in DOT-Web-Internal. No other AWS account is used | User |
+| Development hostname | `claude-gateway-dev.internal.dot.state.oh.us` | User |
+| Production standard | No single point of failure inside this account | User |
+| Encryption keys | State policy doesn't require customer-managed KMS keys (to the user's knowledge). There is no existing key to reuse | User |
+| Infrastructure as code | Terraform (proposed default, not objected to). Terraform v1.17.2, AWS CLI v2.38.0, and Docker 29.9.3 are installed on the admin workstation | Workstation check |
+
+### Scope
+
+In scope:
+
+- The network both environments share: the VPC, subnets, route tables, the Transit Gateway VPC attachment, an S3 gateway endpoint, associations with the shared Resolver rules and Route 53 Profile, and VPC flow logs.
+- AWS resources for each environment: ECS cluster and Fargate service, internal Application Load Balancer, ACM certificate, RDS PostgreSQL, Secrets Manager secrets, IAM roles, security groups, KMS key, CloudWatch logs and alarms, and SNS notifications.
+- Resources shared by both environments: ECR repositories, the Terraform state bucket, and the account-level outbound identity federation setting.
+- The gateway container image, a token-refresh sidecar image, and the `gateway.yaml` changes needed to run in AWS.
+- A release process that moves changes from Development to Production.
+- Handoff documents with exact values for the teams that make changes outside this account: GCP (federation and Vertex AI), DNS (records), the IdP owners (OIDC clients), and DOT Netops (Transit Gateway routing for the new VPC).
+- Verification steps and an operations runbook.
+
+Out of scope:
+
+- Changing the Transit Gateway, its route tables (including associating and propagating this project's attachment), the shared prefix lists, the shared services VPC, or state network firewalls. DOT Netops owns these; this spec documents what they need to do.
+- Changes to the gateway software itself.
+- Making the GCP-side or IdP-side changes. Those teams own them; this spec documents what they need to do.
+- Moving the gateway back to GCP once OIT has private connectivity to Google Cloud.
+
+### Assumptions (to confirm)
+
+1. The "Claude Code Gateway" is Anthropic's **Claude apps gateway** (the `claude gateway` subcommand of the native Claude Code binary). Its documented requirements match the email: a private-address check at sign-in and a PostgreSQL store. The binary is built on a JavaScript runtime, which fits the email's "Node.js gateway" description.
+2. The gateway has not served production traffic in GCP. The PostgreSQL store holds only device grants and rate-limit counters, so both AWS environments start with empty databases and no data migration.
+3. The existing OIDC client registration, `gateway.yaml`, and image build from the GCP work can be reused for Production. If the Production hostname stays `claude-gateway.internal.dot.state.oh.us`, its OIDC redirect URI does not change.
+4. **Resolved:** discovery showed the account has no VPC, so this project creates one (Requirement 14).
+5. **Confirmed:** `pl-0082be12f935f8c02` ("odot-corp-subnets-pl", `10.0.0.0/8` and `192.168.0.0/16`) holds the state network ranges that developer machines connect from.
+6. **Confirmed:** both environments share the one VPC this project creates and its subnets. They're separated by naming, security groups, IAM roles, encryption keys, and Terraform state.
+7. The user base is tens to low hundreds of developers, so two to four Production tasks and a small RDS instance class handle the load. Availability, not load, sets the minimum size.
+8. Netops' "AZ1" and "AZ2" mean the Availability Zone IDs `use2-az1` and `use2-az2`. AZ IDs name the same physical zone in every account, unlike AZ names. In this account those IDs are `us-east-2a` and `us-east-2b`, but Netops' account may map the names differently (Netops question N5).
+
+## Glossary
+
+- **Gateway**: the Claude apps gateway process running in a container.
+- **Environment**: one complete, independent deployment of the gateway. There are two: Production (`prod`) and Development (`dev`).
+- **State network**: the State of Ohio internal network that developer machines are on.
+- **Connected VPC**: the VPC `claude-gateway` (`10.231.230.0/23`) that this project creates in DOT-Web-Internal and attaches to `tgw-06ff2337c6cc6fb3e`.
+- **Central egress**: the internet path through the Transit Gateway to the DOT Netops shared services VPC.
+- **Upstream**: the model provider the gateway forwards requests to (Vertex AI in GCP).
+- **IdP**: the OIDC identity provider developers sign in with.
+- **Public URL**: an environment's `listen.public_url`. Production: `https://claude-gateway.internal.dot.state.oh.us`. Development: `https://claude-gateway-dev.internal.dot.state.oh.us`.
+- **Token refresher**: the sidecar container that gets short-lived AWS-signed tokens for Google federation.
+- **Promotion**: deploying to Production an image digest and configuration that already passed verification in Development.
+
+## Requirements
+
+Requirements 1–12 apply to both environments unless a criterion names one. Requirement 13 sets the differences between them. Requirement 14 covers the network both environments share.
+
+### Requirement 1: Private network reachability
+
+**User Story:** As a developer on the state network, I want to reach the gateway over a private path, so that Claude Code accepts the gateway and my traffic does not cross the public internet.
+
+#### Acceptance Criteria
+
+1. THE load balancer and gateway tasks SHALL be deployed into the Connected VPC's load balancer and app subnets in both of its Availability Zones, whose route tables send state network traffic to `tgw-06ff2337c6cc6fb3e` (Requirement 14).
+2. WHEN a machine on the state network resolves an environment's hostname THEN every returned address SHALL be a private IPv4 address (RFC 1918), and no public A or AAAA records SHALL be returned.
+3. THE load balancer SHALL be internal and IPv4-only, with no public IP address and no inbound path from the internet. A dual-stack load balancer is not allowed, because its AAAA records fail Claude Code's private-address check.
+4. THE endpoint SHALL accept inbound traffic only on TCP 443, and only from the state network ranges in the DOT Netops shared prefix list.
+5. THE gateway SHALL set `access_control.allow_cidrs` to the same state network ranges.
+6. Each hostname SHALL be published as a CNAME in state DNS pointing to its environment's load balancer DNS name. A records pointing at load balancer IP addresses SHALL NOT be used, because an Application Load Balancer's IP addresses change.
+
+### Requirement 2: HTTPS and certificate
+
+**User Story:** As a developer, I want the gateway to present a certificate my machine already trusts, so that `/login` completes without certificate errors.
+
+#### Acceptance Criteria
+
+1. THE endpoint SHALL serve HTTPS with a certificate whose subject alternative names include the exact gateway hostname and that chains to a CA in developer machines' operating system trust store. A `*.dot.state.oh.us` wildcard certificate does not cover `claude-gateway.internal.dot.state.oh.us`, because a wildcard matches only one DNS label.
+2. THE HTTPS listener SHALL require TLS 1.2 or later, using `ELBSecurityPolicy-TLS13-1-2-2021-06` or a stricter policy.
+3. THE endpoint SHALL present the same certificate on every request regardless of which task serves it, because Claude Code pins the certificate fingerprint during sign-in.
+4. THE endpoint SHALL NOT redirect requests to the gateway's device-authorization or token endpoints, because Claude Code does not follow redirects on those requests.
+5. THE gateway SHALL set `listen.public_url` to its environment's Public URL.
+6. WHEN a certificate is renewed or replaced THEN the operations team SHALL be notified, because every developer sees Claude Code's certificate trust prompt again after a rotation.
+7. Each certificate SHALL be an ACM public certificate validated by a DNS CNAME record in public DNS, so ACM renews it automatically.
+
+### Requirement 3: Container hosting
+
+**User Story:** As the platform team, I want the gateway to run as a small managed container service, so that we do not manage servers and the service recovers from failures on its own.
+
+#### Acceptance Criteria
+
+1. THE gateway SHALL run on Amazon ECS with AWS Fargate, in the Connected VPC's app subnets, with no public IP assigned to tasks.
+2. THE container image SHALL be built from a pinned Claude Code release (native Linux glibc binary), verified against the release's signed manifest, and stored in a private Amazon ECR repository with immutable tags and scan on push. Task definitions SHALL reference images by digest.
+3. IN Production, THE ECS service SHALL keep at least two healthy tasks running at all times, spread across both Availability Zones, so that losing one task or one Availability Zone does not stop the service. Scale-to-zero is not allowed in either environment, because the gateway runs OIDC discovery at boot.
+4. WHEN a task fails the `GET /readyz` health check THEN the load balancer SHALL stop sending it traffic and ECS SHALL replace it.
+5. THE load balancer idle timeout SHALL be longer than the gateway's 15-second stream keepalive. Anthropic's AWS example uses 3600 seconds.
+6. THE load balancer SHALL relay streaming (server-sent events) responses without buffering them.
+7. WHEN ECS stops a task during a deployment or scale-in THEN the load balancer deregistration delay SHALL be at least the gateway's 25-second drain window, so in-flight streams can finish.
+8. THE gateway SHALL set `listen.trusted_proxies` to the load balancer's subnet ranges, so per-IP rate limits and audit logs record the real client IP.
+9. THE task SHALL start at Anthropic's reference size of 1 vCPU and 2 GB, and SHALL be reviewed against Container Insights data after two weeks of Production use.
+10. WHEN a new task definition fails to become healthy THEN ECS SHALL roll back to the previous task definition.
+11. THE ECS service SHALL scale on CPU and memory use between the minimum and maximum task counts in Requirement 13. The scaling targets SHALL sit below the levels where a task reaches the gateway's limit on concurrent upstream requests, because a task at that limit queues requests without using more CPU.
+12. WHEN an Availability Zone becomes unavailable and later recovers THEN ECS SHALL rebalance tasks across Availability Zones.
+
+### Requirement 4: PostgreSQL database
+
+**User Story:** As the platform team, I want a small managed PostgreSQL database for the gateway's state, so that sign-in and rate limiting work without us running a database server.
+
+#### Acceptance Criteria
+
+1. THE database SHALL be Amazon RDS for PostgreSQL, on a currently supported major version (the gateway needs 11 or later). IN Production, it SHALL be a Multi-AZ DB instance with a synchronous standby in a second Availability Zone.
+2. THE database SHALL be in the Connected VPC's data subnets, not publicly accessible, and accept TCP 5432 only from its own environment's gateway tasks.
+3. THE database SHALL have storage encryption, automated backups with point-in-time recovery (retention per Requirement 13), deletion protection, a final snapshot on deletion, and a parameter group that forces TLS (`rds.force_ssl=1`).
+4. THE gateway SHALL connect with `sslmode=verify-full`, and the image SHALL include the AWS RDS CA bundle, downloaded fresh at each build.
+5. THE gateway's database role SHALL have rights to create and alter tables in its schema, because the gateway runs its own migrations at boot.
+6. THE maximum number of running tasks, plus tasks started during a rolling deployment, multiplied by `store.max_connections`, SHALL NOT exceed the connections available on the database.
+7. WHEN the database fails over to its standby or is briefly unavailable THEN tasks SHALL keep passing health checks for a grace period (`store.readiness_grace_seconds`) longer than a Multi-AZ failover, so signed-in developers keep working.
+8. THE database password SHALL NOT rotate automatically, because the gateway reads it only at boot. Rotation SHALL be a runbook procedure that restarts the tasks.
+9. THE database SHALL have CloudWatch Database Insights (Standard mode) turned on and SHALL export PostgreSQL logs to CloudWatch Logs.
+10. Minor engine upgrades SHALL apply automatically during a weekly maintenance window outside state business hours. Development's window SHALL come before Production's, so an upgrade reaches Development first.
+
+### Requirement 5: Upstream access to Vertex AI
+
+**User Story:** As the platform team, I want the gateway to reach Claude models on Vertex AI in our GCP project, so that we keep our current model provider and billing.
+
+#### Acceptance Criteria
+
+1. THE gateway SHALL use a `provider: vertex` upstream pointing at the GCP project and the region (or `global`) where the Claude models are enabled for its environment.
+2. THE gateway tasks SHALL reach the Google endpoints the upstream needs over TCP 443 through the central egress. DOT Netops confirmed nothing blocks them today. The design document SHALL list each hostname, for troubleshooting and in case egress filtering is added later.
+3. THE gateway SHALL authenticate to Google Cloud through Workload Identity Federation, using AWS-signed tokens from AWS IAM outbound identity federation (`sts:GetWebIdentityToken`, RS256). No Google service account key SHALL be stored anywhere.
+4. THE Google identity each environment uses SHALL have only `roles/aiplatform.user`, or a custom role with `aiplatform.endpoints.predict`, on its Vertex AI project.
+5. THE Google federation trust SHALL accept tokens only from this account's issuer, and each environment's trust SHALL accept only that environment's task role ARN.
+6. THE token refresher SHALL replace the token file more than 5 minutes before the current token expires.
+7. IF the token refresher cannot get a token THEN the task SHALL be reported unhealthy and an alarm SHALL fire.
+8. IF the Claude models are enabled in more than one Vertex AI location THEN the Production gateway SHALL list a second Vertex AI upstream (another region, or the `global` endpoint) after the primary, so the gateway fails over when the primary returns errors.
+
+### Requirement 6: Developer sign-in through the IdP
+
+**User Story:** As a developer, I want to sign in to the gateway with my state identity, so that I don't handle API keys or cloud credentials.
+
+#### Acceptance Criteria
+
+1. Production SHALL use the existing OIDC client registration with redirect URI `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`.
+2. Development SHALL use its own OIDC client registration with redirect URI `<Development Public URL>/oauth/callback`, assigned only to the platform team and named testers.
+3. THE gateway tasks SHALL be able to reach the IdP's discovery, JWKS, token, and userinfo endpoints, whether the IdP is on the internet or on the state network.
+4. WHEN a developer runs `/login` in Claude Code v2.1.195 or later THEN the device sign-in flow SHALL complete and later inference requests SHALL succeed through the gateway.
+5. THE group-to-model access rules and managed settings from the GCP build SHALL carry over unchanged, unless the team requests changes.
+6. THE gateway SHALL set `session.ttl_hours` to 1 in both environments, so a developer removed from the IdP loses gateway access within one hour.
+7. THE OIDC configuration SHALL request refresh tokens (the `offline_access` scope or the IdP's equivalent), so Claude Code renews sessions without asking developers to sign in again each hour.
+8. IF the IdP cannot issue refresh tokens THEN the platform team SHALL revisit the session length before Production go-live, because developers would otherwise sign in every hour.
+
+### Requirement 7: Secrets and configuration
+
+**User Story:** As a security reviewer, I want every gateway secret kept in a managed secret store, so that no credential appears in images, source control, Terraform state, or logs.
+
+#### Acceptance Criteria
+
+1. Each environment's JWT signing secret (at least 32 bytes of entropy), OIDC client secret, and database password SHALL be stored in AWS Secrets Manager and injected into its tasks through the ECS task definition `secrets` field.
+2. No secret value SHALL be shared between environments.
+3. THE container images, `gateway.yaml`, Terraform code, Terraform state, and logs SHALL NOT contain secret values.
+4. THE `gateway.yaml` template SHALL be kept in version control and deployed only through Terraform.
+5. THE runbook SHALL document how to rotate the JWT secret (add the new secret first, wait `session.ttl_hours`, remove the old one), the OIDC client secret, and the database password.
+
+### Requirement 8: Security and least privilege
+
+**User Story:** As a security reviewer, I want the deployment to grant only the access each part needs, because the gateway pushes managed settings that can run commands on developer machines.
+
+#### Acceptance Criteria
+
+1. Each environment's network path SHALL use three security groups: the load balancer accepts 443 from the state network prefix list, the tasks accept 8080 only from that environment's load balancer, and the database accepts 5432 only from that environment's tasks.
+2. THE ECS task execution role SHALL have only ECR pull for the gateway's repositories, CloudWatch Logs write to its environment's log group, and read access to its environment's secrets.
+3. THE ECS task role SHALL have only `sts:GetWebIdentityToken`, limited to its environment's Google audience, RS256 signing, and a maximum token lifetime of 3600 seconds.
+4. No IAM role, security group, or key policy SHALL give one environment access to the other environment's database, secrets, keys, or logs.
+5. Changes to the task definition, images, and gateway configuration SHALL be made only through Terraform, and CloudTrail SHALL record them.
+6. ECS Exec SHALL be turned off in Production.
+7. Each environment's logs, database, secrets, and alert topics SHALL be encrypted at rest with that environment's own customer-managed KMS key, with automatic rotation turned on. State policy doesn't require customer-managed keys; they're a design choice (see the design document). ECR images SHALL use AES-256 encryption, because the repositories are shared between environments and the images contain no secrets. Load balancer access logs SHALL use S3-managed encryption, the only option Elastic Load Balancing supports for log delivery.
+8. Containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
+9. Every resource that supports tags SHALL carry the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
+
+### Requirement 9: Observability
+
+**User Story:** As the operations team, I want logs, metrics, and alerts for the gateway, so that we find problems before developers report them.
+
+#### Acceptance Criteria
+
+1. THE gateway and token refresher logs SHALL go to CloudWatch Logs, with retention per Requirement 13.
+2. THE ECS cluster SHALL have Container Insights turned on.
+3. THE deployment SHALL alarm on: no healthy load balancer targets, fewer healthy targets than the minimum, elevated 5xx responses, fewer running tasks than the minimum, token refresh failures, and RDS CPU, free storage, memory, and connection count thresholds.
+4. WHEN an alarm fires, a certificate is renewed, an ECS deployment fails, or RDS reports a failover, failure, or low-storage event THEN a notification SHALL go to that environment's SNS topics. Production SHALL notify critical and warning recipients. Development SHALL notify only the platform team.
+5. Forwarding gateway telemetry over OTLP is optional and not part of the first release unless requested.
+6. THE load balancer SHALL write access logs to a dedicated S3 bucket with public access blocked and a retention period matching the log retention policy.
+
+### Requirement 10: Infrastructure as code
+
+**User Story:** As the platform team, I want the whole deployment defined as code, so that we can review, repeat, and remove it.
+
+#### Acceptance Criteria
+
+1. Every AWS resource this spec creates SHALL be defined in Terraform. No state bucket exists yet, so this project SHALL create one in DOT-Web-Internal: versioned, encrypted, public access blocked, TLS-only, and protected from deletion, with S3-native state locking.
+2. Both environments SHALL be built from one shared Terraform module. They SHALL differ only in per-environment variable files, and each SHALL have its own Terraform state file.
+3. The Transit Gateway, prefix lists, Resolver rules, and Route 53 Profile belong to DOT Netops. This code SHALL reference them by ID and SHALL NOT modify them. The Connected VPC SHALL be created by this project's network stack (Requirement 14).
+4. WHEN the code is applied with the required inputs THEN it SHALL produce a working environment without manual console steps, except steps that need other teams (Transit Gateway routing, DNS records, GCP federation, IdP registrations) and entering the OIDC client secret.
+5. Destroying an environment SHALL remove only the resources that environment's code created. The RDS instance and load balancer SHALL require an explicit override to delete.
+
+### Requirement 11: Verification and handoff
+
+**User Story:** As the requesting team, I want clear proof that each environment works end to end and instructions for developers, so that we can open the service to users.
+
+#### Acceptance Criteria
+
+1. Verification SHALL confirm that each hostname resolves only to private addresses from a state network machine.
+2. Verification SHALL confirm that `GET /.well-known/oauth-authorization-server` returns an `issuer` equal to the environment's Public URL.
+3. Verification SHALL confirm that `POST /oauth/device_authorization` succeeds, which shows PostgreSQL is reachable and writable.
+4. Verification SHALL confirm that a developer completes `/login` and gets a model response through Vertex AI.
+5. Verification SHALL confirm that a streaming response with a silent period longer than 60 seconds completes without being dropped by the load balancer.
+6. THE handoff SHALL include developer setup instructions (minimum Claude Code version, the gateway URL settings, the certificate fingerprint, and `NO_PROXY` guidance) and a runbook covering releases, upgrades, secret rotation, certificate renewal, scaling, restore from backup, and teardown.
+7. Before Production go-live, resilience tests SHALL confirm that: stopping one task does not interrupt service beyond requests in flight on that task; a forced RDS Multi-AZ failover (reboot with failover) does not fail signed-in developers' inference requests; and a scale-out from 2 to 4 tasks and back completes without errors.
+8. WHEN DOT Netops reports the Transit Gateway routing complete THEN, before either environment is deployed, verification SHALL confirm that a test task in the app subnets reaches the internet over TCP 443 and resolves a `dot.state.oh.us` name through the shared Resolver rule.
+
+### Requirement 12: Size and cost
+
+**User Story:** As the budget owner, I want each environment sized to its purpose, so that we pay for what the service needs and nothing more.
+
+#### Acceptance Criteria
+
+1. THE design document SHALL include an itemized monthly cost estimate for each environment and a combined total.
+2. THE deployment SHALL reuse the shared DOT Netops resources (Transit Gateway, central egress, prefix lists, Resolver rules, Route 53 Profile). It SHALL NOT create a NAT gateway, internet gateway, or VPC interface endpoints, and its only Transit Gateway resource SHALL be the one VPC attachment.
+3. THE design SHALL state the chosen availability settings and the cost of the next size up for Production compute and database.
+
+### Requirement 13: Production and Development environments
+
+**User Story:** As the platform team, I want a Development environment that matches Production in structure, so that we can test gateway upgrades and configuration changes before developers depend on them.
+
+#### Acceptance Criteria
+
+1. THE deployment SHALL consist of two independent environments, Production and Development, both in DOT-Web-Internal (`577881328002`). Each SHALL have its own ECS cluster and service, load balancer, certificate, hostname, RDS instance, secrets, IAM roles, security groups, KMS key, log groups, alarms, SNS topics, and Terraform state.
+2. THE environments SHALL use these hostnames: Production `claude-gateway.internal.dot.state.oh.us`, Development `claude-gateway-dev.internal.dot.state.oh.us`.
+3. Each environment SHALL use its own OIDC client registration and its own Google federation trust (task role ARN, workload identity provider, and service account).
+4. Container images SHALL be built once, pushed to shared ECR repositories, and deployed to Development by digest. Production SHALL run only image digests that passed verification in Development.
+5. Terraform module and configuration changes SHALL be applied to Development and verified before they are applied to Production.
+6. THE environments SHALL use these sizes and settings:
+
+| Setting | Production | Development |
+| - | - | - |
+| Gateway tasks | Minimum 2, maximum 4 | Minimum 1, maximum 2 |
+| RDS | `db.t4g.small`, Multi-AZ | `db.t4g.micro`, Single-AZ |
+| Backup retention | 14 days | 7 days |
+| Log retention (CloudWatch Logs and ALB access logs) | 30 days | 30 days |
+| Enhanced Monitoring (RDS) | On, 60 seconds | Off |
+| Alert recipients | Critical and warning lists | Platform team only |
+| Vertex AI failover upstream | Yes, when a second location is available | No |
+| Users | All developers | Platform team and named testers |
+| Resilience tests (Requirement 11.7) | Required before go-live | Not required |
+
+7. Development SHALL NOT be able to reach Production's database, secrets, or KMS key, and the reverse.
+
+### Requirement 14: Network
+
+**User Story:** As the platform team, I want a VPC that this project owns and that reaches the state network and the internet through the DOT Netops Transit Gateway, so that both environments have a private, routable place to run.
+
+#### Acceptance Criteria
+
+1. THE Connected VPC SHALL use the CIDR block `10.231.230.0/23` assigned by DOT Netops, IPv4 only, with DNS resolution and DNS hostnames turned on. Both environments SHALL share it.
+2. THE VPC SHALL have subnets in exactly two Availability Zones: AZ1 (`use2-az1`) within `10.231.230.0/24` and AZ2 (`use2-az2`) within `10.231.231.0/24`. Each Availability Zone SHALL have four subnet tiers: app (gateway tasks), load balancer, data (RDS), and Transit Gateway attachment.
+3. THE VPC SHALL have no internet gateway, NAT gateway, or egress-only internet gateway, and no subnet SHALL assign public IP addresses.
+4. THE app subnets SHALL route `0.0.0.0/0` to `tgw-06ff2337c6cc6fb3e`. THE load balancer subnets SHALL route only the state network prefix list `pl-0082be12f935f8c02` to the Transit Gateway, so the load balancers have no internet route. THE data and Transit Gateway attachment subnets SHALL have only the local route.
+5. THE app subnets' route table SHALL use an S3 gateway endpoint whose policy allows only reads from the us-east-2 ECR image layer bucket.
+6. THE Transit Gateway VPC attachment SHALL use only the two Transit Gateway attachment subnets, with DNS support turned on.
+7. WHEN the attachment is created THEN DOT Netops SHALL associate it with a Transit Gateway route table and propagate `10.231.230.0/23` to the route tables the state network and the shared services VPC use, before either environment is deployed.
+8. THE VPC SHALL be associated with the shared Resolver rules `rslvr-rr-bf8731d3e8a64c6f9` (`dot.state.oh.us`) and `rslvr-rr-cb95102f13704e90a` (`proxyoit.ohio.gov`), and with Route 53 Profile `rp-6c18176043df4437`.
+9. THE VPC SHALL send flow logs for all accepted and rejected traffic to CloudWatch Logs, retained 30 days.
+10. THE VPC's default security group SHALL have no rules, so no resource can use it by accident.
+11. THE network SHALL be defined in its own Terraform stack and state file, applied after the bootstrap stack and before either environment. The environment stacks SHALL read its outputs and SHALL NOT change it.
+
+## Open questions
+
+### GCP team (with Luke)
+
+| # | Question | Why it matters |
+| - | - | - |
+| G1 | Can you create a Workload Identity pool in the Vertex AI project, with one OIDC provider per environment that trusts this AWS account's issuer? The design has the exact `gcloud` commands. | Needed for any Vertex AI call from AWS. |
+| G2 | Does the org policy `constraints/iam.workloadIdentityPoolProviders` restrict which identity provider issuers are allowed? Is the project inside a VPC Service Controls perimeter? | Either can block the federation even when the pool is set up correctly. With VPC Service Controls, we'd supply the central egress public IPs from DOT Netops. |
+| G3 | Which service account does the gateway use for Vertex AI today? Should Development use its own service account (recommended), and its own GCP project? | Separates Development usage, quota, and billing from Production, and lets each be revoked on its own. |
+| G4 | Which Vertex AI locations have the Claude models enabled for this project? Which should be Production's primary? | Sets each environment's `vertex_region`. |
+| G5 | Can the same Claude models be enabled in a second location for Production failover? | Without a second location, Production has no upstream failover (Requirement 5.8). |
+| G6 | Is the Vertex AI `global` endpoint allowed under state data-residency rules, or must requests stay in specific US regions? | `global` is the simplest failover choice, but Google picks the serving region. |
+| G7 | Are the Vertex AI quotas for the Claude models (requests and tokens per minute) in those locations enough for the expected number of developers? | Quota exhaustion shows up as `429` errors for developers. |
+| G8 | Can Luke share the GCP build artifacts: `gateway.yaml`, Dockerfile, the pinned Claude Code version, the IdP issuer and client ID, and the GCP project ID and project number? | Lets us reuse tested config instead of rebuilding it. |
+| G9 | Who administers the OIDC client registrations in the IdP? Can they create a second registration for Development with redirect URI `https://claude-gateway-dev.internal.dot.state.oh.us/oauth/callback`, assigned only to testers? | Requirement 6.2. |
+
+### User
+
+| # | Question | Why it matters |
+| - | - | - |
+| U2 | What values should the `Owner` and `CostCenter` tags carry (for example a team distribution list and an ODOT cost center code)? | The tag keys are set. Terraform refuses to apply until these two values are filled in. |
+| U3 | Would Amazon Bedrock be acceptable as a fallback upstream later? | Optional. Bedrock would remove the cross-cloud credential, but it depends on where the Claude contract and billing sit. Bedrock would run in this same account. |
+
+U1 (network approach) is answered: this project builds its own VPC.
+
+### DOT Netops
+
+N2 (nothing blocks Google or the IdP) and N4 (no standard VPC layout) are answered. N1 and N3 are partly answered; the remaining parts are below. Question numbers are kept so earlier references still match.
+
+| # | Question | Why it matters |
+| - | - | - |
+| N1 | Egress goes through the shared services VPC. What public IP addresses does that egress use? | GCP needs them only if the Vertex AI project is inside a VPC Service Controls perimeter (G2). |
+| N3 | The CIDR block is assigned (`10.231.230.0/23`). Once the attachment exists, which Transit Gateway route table should it associate with, and which route tables should `10.231.230.0/23` propagate to? Do state network firewalls or on-premises routes need changes so developers on `10.0.0.0/8` and `192.168.0.0/16` can reach `10.231.230.0/23` on TCP 443? | The Transit Gateway has default association and propagation turned off, so the attachment carries no traffic until Netops does this. |
+| N5 | Do "AZ1" and "AZ2" in your allocation mean Availability Zone IDs `use2-az1` and `use2-az2`, or the names `us-east-2a` and `us-east-2b` as your account sees them? Which AZ IDs does the shared services VPC's attachment use? (In DOT-Web-Internal, `us-east-2a` is `use2-az1` and `us-east-2b` is `use2-az2`.) | Matching AZ IDs keeps traffic within each zone. AZ names map to different physical zones in different accounts, so only AZ IDs are reliable. |
+| N6 | Netskope inspects HTTPS on state machines. Does it decrypt traffic from developer laptops to `claude-gateway.internal.dot.state.oh.us`, `claude-gateway-dev.internal.dot.state.oh.us`, or `10.231.230.0/23`? If so, can both hostnames get a do-not-decrypt exception? Who manages Netskope (DOT Netops or DAS/OIT)? | Claude Code pins the gateway's certificate (Requirement 2.3). If Netskope re-signs that connection, developers see Netskope's certificate at the trust prompt, and sign-in can fail with a certificate-mismatch error. |

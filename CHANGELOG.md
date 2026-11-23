@@ -1,0 +1,71 @@
+# Changelog
+
+This file records every notable change to this project, newest first. It's based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with an extra **Decided** section for project decisions.
+
+The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
+
+## 2026-11-23
+
+### Decided
+
+- Network option 1: this project builds its own VPC in DOT-Web-Internal and attaches it to the DOT Netops Transit Gateway.
+- Two Availability Zones are enough.
+- DOT Netops assigned `10.231.230.0/23`: `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2 (Netops question N3, partly answered).
+- Internet egress goes through the Transit Gateway to the Netops shared services VPC. Netops confirmed that nothing blocks Google or the identity provider (N2) and that there's no standard VPC layout to follow (N4).
+- Developer sessions last 1 hour (`session.ttl_hours: 1`), with silent refresh.
+
+### Added
+
+- Requirement 14 (Network) and Requirements 6.6–6.8 (session length and refresh tokens).
+- Design decision D10 (project-owned VPC); Network and Security groups sections with the subnet plan, route tables, S3 gateway endpoint, DNS associations, and flow logs; a separate `infra/network` Terraform stack; the Netops routing handoff; a network check as verification step 1; and shared network costs.
+- Results of read-only AWS checks: the AZ name-to-ID mapping, an IAM and SCP policy simulation for the actions this project needs, the existing CloudTrail trail, service quotas, and RDS engine and instance availability.
+- Netops questions N5 (meaning of "AZ1" and "AZ2") and N6 (Netskope do-not-decrypt exceptions for the gateway hostnames).
+- README.md, CHANGELOG.md, and .gitignore, and the first commit for the GitHub repository `mrogers1-dot/ODOT-AWS-GCP_ClaudeCodeGateway`.
+
+### Changed
+
+- The network diagram now shows the selected design: two AZs, the assigned CIDR blocks, four subnet tiers, and egress through the shared services VPC. It's dated November 23, 2026.
+- `diagrams/export-pdf.ps1` now waits for each output file and stops with an error if one isn't written. Earlier runs could finish while leaving an old PNG in place.
+- RDS is pinned to PostgreSQL major version 18, the current default in us-east-2.
+- The risk that Organization policies block federation is lowered from Medium to Low, based on the policy simulation.
+- The total cost estimate is now about $273–288 per month, including about $38–41 for the shared network.
+
+### Removed
+
+- The proxy-only egress alternative and the conditional VPC interface endpoints.
+- User question U1 (network approach), now answered.
+
+## 2026-11-17
+
+### Added
+
+- The first network topology diagram, a draft of option 1 with three AZs and two egress alternatives, exported as PDF and PNG, with the `export-pdf.ps1` script.
+
+## 2026-11-16
+
+### Decided
+
+- The deployment is production: no single point of failure inside the account.
+- There are two environments, Production and Development, both in DOT-Web-Internal. Nothing this project builds goes in another account.
+- The Development hostname is `claude-gateway-dev.internal.dot.state.oh.us`.
+- Certificates are ACM public certificates, validated with CNAME records in public DNS.
+- Log retention is 30 days. The design's recommended tag set is adopted. This project creates its own Terraform state bucket, because none exists.
+- Earlier answers from this period: AWS account DOT-Web-Internal (`577881328002`), region `us-east-2`, federated Google credentials, Terraform, and network access through the DOT Netops RAM share.
+
+### Added
+
+- The design document: architecture, decisions D1–D9, components, release process, handoffs, failure modes, verification, cost estimate, and risks.
+- Requirement 13 (Production and Development environments).
+- Read-only AWS discovery. It found no VPC in us-east-2 and read the shared Transit Gateway, prefix lists, Resolver rules, and Route 53 Profile. Outbound identity federation is off.
+- Open questions grouped by owner: GCP team, project owner, and DOT Netops.
+
+### Changed
+
+- The requirements were revised for production: 2–4 tasks across AZs, Multi-AZ RDS, customer-managed KMS keys, critical and warning alerts, load balancer access logs, and resilience tests before go-live.
+
+## 2026-11-09
+
+### Added
+
+- The original request (`GCP_SourceEmail_Document.txt`).
+- The first requirements draft. It identified the gateway as Anthropic's Claude apps gateway, set requirements 1–12, and listed the open questions.

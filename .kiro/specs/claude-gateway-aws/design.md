@@ -1,0 +1,889 @@
+# Design Document
+
+## Overview
+
+The Claude apps gateway runs on ECS Fargate in DOT-Web-Internal (`577881328002`, `us-east-2`). The account has no VPC, so this project creates one, `claude-gateway` (`10.231.230.0/23`, two Availability Zones), and attaches it to the DOT Netops Transit Gateway. Two independent environments, built from the same Terraform module, share that VPC:
+
+- **Production** (`prod`), at `claude-gateway.internal.dot.state.oh.us`, for all developers. It has no single point of failure inside this account: at least two tasks in different Availability Zones (AZs) and a Multi-AZ PostgreSQL database.
+- **Development** (`dev`), at `claude-gateway-dev.internal.dot.state.oh.us`, for the platform team and named testers. It's smaller: one task and a single-AZ database. Every image and configuration change runs here before Production.
+
+In each environment, an internal Application Load Balancer (ALB) terminates TLS. Developers on the state network reach the ALB through the DOT Netops Transit Gateway. The gateway stores its state in RDS PostgreSQL, calls Vertex AI over the central egress path, and authenticates to Google with AWS-signed tokens instead of a service account key.
+
+This design follows Anthropic's [AWS worked example](https://code.claude.com/docs/en/claude-apps-gateway-on-aws) and changes five things:
+
+1. The upstream is `provider: vertex` instead of Bedrock.
+2. A token-refresher sidecar supplies Google Workload Identity Federation credentials, because Fargate has no EC2 metadata service.
+3. Internet egress goes through the Transit Gateway to the DOT Netops shared services VPC, instead of a NAT gateway in this VPC.
+4. `gateway.yaml` is rendered by Terraform and written into the task at start, instead of being baked into the image.
+5. There are two environments, with images promoted from Development to Production by digest.
+
+**Naming:** this document writes per-environment names with `<env>`, which is `prod` or `dev`. For example, `claude-gateway-<env>-task` means `claude-gateway-prod-task` and `claude-gateway-dev-task`. Names without `<env>` are shared by both environments.
+
+### Requirement coverage
+
+| Requirement | Where it's addressed |
+| - | - |
+| 1 Private reachability | [Network](#network), [DNS](#dns) |
+| 2 HTTPS and certificate | [Certificate](#certificate), [Load balancer](#load-balancer) |
+| 3 Container hosting | [ECS service and task](#ecs-service-and-task), [Container images](#container-images) |
+| 4 PostgreSQL | [Database](#database) |
+| 5 Vertex AI access | [D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar), [Egress](#egress) |
+| 6 IdP sign-in | [gateway.yaml](#gatewayyaml), [Egress](#egress), [IdP owners](#idp-owners-docshandoff-idpmd) |
+| 7 Secrets | [Secrets](#secrets) |
+| 8 Least privilege | [IAM](#iam), [Network](#network), [D7](#d7-one-customer-managed-kms-key-per-environment) |
+| 9 Observability | [Observability](#observability) |
+| 10 Infrastructure as code | [Terraform layout](#terraform-layout) |
+| 11 Verification and handoff | [Verification](#verification), [Handoffs](#handoffs-to-other-teams) |
+| 12 Cost | [Cost estimate](#cost-estimate) |
+| 13 Environments | [D9](#d9-two-environments-in-one-account), [Release process](#release-process) |
+| 14 Network | [D10](#d10-a-project-owned-vpc-attached-to-the-transit-gateway), [Network](#network), [Terraform layout](#terraform-layout) |
+
+## Architecture
+
+One environment is shown. Production and Development each have their own copy of everything inside the dashed account box except ECR, which they share.
+
+```mermaid
+flowchart LR
+  subgraph State["State network"]
+    Dev["Developer laptop<br/>Claude Code ≥ v2.1.195"]
+    SDNS["State DNS<br/>CNAME per environment"]
+  end
+
+  subgraph Netops["DOT Netops account 767397785173"]
+    TGW["Transit Gateway<br/>tgw-06ff2337c6cc6fb3e"]
+    EGR["Shared services VPC<br/>(internet egress)"]
+  end
+
+  subgraph Acct["DOT-Web-Internal 577881328002 · us-east-2 · VPC claude-gateway 10.231.230.0/23 (2 AZs)"]
+    ALB["Internal ALB · IPv4 only<br/>HTTPS 443 · ACM certificate<br/>idle timeout 3600 s"]
+    subgraph Task["ECS Fargate tasks · prod 2–4 / dev 1–2 · each 1 vCPU / 2 GB"]
+      INIT["config-init<br/>(runs once)"]
+      TR["token-refresher<br/>sidecar"]
+      GW["gateway<br/>claude gateway :8080"]
+    end
+    RDS[("RDS PostgreSQL<br/>prod: db.t4g.small Multi-AZ<br/>dev: db.t4g.micro")]
+    KMS["KMS key (per environment)"]
+    S3L["S3 ALB access logs"]
+    SM["Secrets Manager"]
+    ECR["ECR (shared)"]
+    CW["CloudWatch Logs,<br/>alarms → SNS"]
+  end
+
+  subgraph Internet
+    STS["AWS STS us-east-2<br/>GetWebIdentityToken"]
+    GSTS["Google STS +<br/>IAM Credentials"]
+    VTX["Vertex AI<br/>Claude models"]
+    IDP["OIDC IdP"]
+  end
+
+  Dev -- "HTTPS 443" --> TGW --> ALB -- "HTTP 8080" --> GW
+  Dev -. "DNS lookup" .-> SDNS
+  GW -- "5432 TLS" --> RDS
+  TR --> TGW
+  GW --> TGW
+  TGW --> EGR
+  EGR --> STS
+  EGR --> GSTS
+  EGR --> VTX
+  EGR --> IDP
+  SM -. "secrets at task start" .-> GW
+  ECR -. "image pull" .-> Task
+  ALB -. "access logs" .-> S3L
+  KMS -. "encrypts" .-> RDS
+  KMS -. "encrypts" .-> SM
+  KMS -. "encrypts" .-> CW
+```
+
+### Inference and credential flow
+
+```mermaid
+sequenceDiagram
+  participant TR as token-refresher
+  participant AWS as AWS STS (us-east-2)
+  participant F as /run/gcp/token
+  participant GW as gateway
+  participant G as Google STS + IAM Credentials
+  participant V as Vertex AI
+  participant D as Developer
+
+  loop every 15 minutes
+    TR->>AWS: GetWebIdentityToken(aud = this environment's WIF provider, RS256, 3600 s)
+    AWS-->>TR: JWT (sub = arn:aws:iam::577881328002:role/claude-gateway-<env>-task)
+    TR->>F: write token.tmp, then rename to token
+  end
+  D->>GW: POST /v1/messages (gateway bearer token)
+  GW->>F: read JWT (only when the Google token needs refreshing)
+  GW->>G: exchange JWT, then impersonate this environment's service account
+  G-->>GW: Google access token (about 1 hour)
+  GW->>V: :streamRawPredict
+  V-->>GW: SSE stream
+  GW-->>D: SSE stream (gateway adds a ping after 15 s of silence)
+```
+
+## Key decisions
+
+### D1. Internal ALB with a CNAME, not an NLB with fixed IPs
+
+You can create CNAME records, so state DNS points each environment's hostname at its ALB's DNS name (`internal-claude-gateway-<env>-<id>.us-east-2.elb.amazonaws.com`). That name resolves to the ALB's private IPs from anywhere, which passes Claude Code's private-address check.
+
+An NLB with fixed private IPs would only be needed for A records. It would add a second load balancer, or move TLS to the gateway with `listen.tls`, which brings certificate handling into the task. Not needed here.
+
+### D2. Certificates: ACM public certificates for the exact hostnames
+
+The `*.dot.state.oh.us` wildcard does not cover `claude-gateway.internal.dot.state.oh.us` or `claude-gateway-dev.internal.dot.state.oh.us`. A wildcard matches one label, so it covers `claude-gateway.dot.state.oh.us` but not names under `internal.dot.state.oh.us`.
+
+| Option | Trusted by laptops | Renewal | Needs | Trade-off |
+| - | - | - | - | - |
+| **A. ACM public certificate per hostname** (chosen) | Yes (Amazon Trust Services roots) | Automatic | One DNS validation CNAME per hostname that public DNS can resolve | The hostnames appear in public Certificate Transparency logs. They reveal only that the names exist; they resolve to private IPs. |
+| B. Import the wildcard and move the hostnames to `claude-gateway.dot.state.oh.us` and `claude-gateway-dev.dot.state.oh.us` | Yes | Manual re-import before expiry, in both environments | IdP redirect URI changes, new DNS records | The private key leaves your certificate store. The Production hostname differs from the GCP build. |
+| C. State internal CA certificate, imported | Only on machines that trust the state CA | Manual | Internal CA issuance | Fails on any machine without the state root. |
+
+You confirmed you can publish the validation CNAMEs in public DNS, so option A is final. Options B and C stay in the table only as a record of what was considered; Terraform implements A alone.
+
+Every certificate change makes each developer accept Claude Code's trust prompt again ([Anthropic docs](https://code.claude.com/docs/en/claude-apps-gateway)). ACM renews on its own schedule, so an EventBridge rule notifies the operations team when ACM issues a renewal. They then republish the fingerprint. The validation CNAMEs must stay in public DNS permanently, because ACM checks them again at each renewal.
+
+### D3. Google credentials: AWS outbound identity federation and a token-refresher sidecar
+
+Google's built-in AWS credential source reads the EC2 instance metadata service, which Fargate does not provide. Instead:
+
+1. The account turns on IAM outbound identity federation once. AWS then hosts an account-specific OIDC issuer (`https://<id>.tokens.sts.global.api.aws`) with public discovery and JWKS documents. Both environments share this issuer.
+2. The GCP team creates a Workload Identity pool with one OIDC provider per environment. Each provider trusts the issuer and accepts only `sub == arn:aws:iam::577881328002:role/claude-gateway-<env>-task` for its environment.
+3. The sidecar calls `sts:GetWebIdentityToken` every 15 minutes, asking for a 3600-second, RS256-signed token whose audience is its environment's provider. It writes the token to a shared task volume. RS256 is required because Google accepts only RS256 or ES256, and AWS offers ES384 or RS256.
+4. The gateway uses `auth: {}`. `GOOGLE_APPLICATION_CREDENTIALS` points at an `external_account` credential file whose `credential_source.file` is the token path. The credential then impersonates the environment's Vertex AI service account.
+
+This keeps the token's remaining lifetime at 45 minutes or more, well above the 5-minute margin the gateway docs require. Google's [OIDC provider guide](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-providers) names AWS outbound identity federation as a supported source.
+
+Separate providers per environment mean a Development token can't be exchanged at Production's provider, and either provider can be disabled without touching the other. The service account bindings add a second check: each service account trusts only its own environment's task role.
+
+Alternatives considered:
+
+- **Service account key in Secrets Manager.** It works anywhere, but it's a long-lived key, which you ruled out.
+- **Executable-sourced credentials** (`credential_source.executable`). This would need the AWS CLI inside the gateway image and `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, and Anthropic doesn't document gateway support for it.
+- **Google's AWS provider type with a signed `GetCallerIdentity` request written to a file.** It works without outbound federation, but the signed request expires after 15 minutes and the format is harder to debug.
+
+Service account impersonation is used rather than granting Vertex AI roles to the federated principal directly. Production reuses the service account Luke already granted `roles/aiplatform.user`, and every Google API accepts impersonation.
+
+### D4. Egress through the Transit Gateway to the shared services VPC
+
+DOT Netops confirmed that the Transit Gateway provides internet access through their shared services VPC, and that nothing there blocks Google or the IdP. The app subnets send `0.0.0.0/0` to `tgw-06ff2337c6cc6fb3e`, so the tasks reach Google, the IdP, and AWS APIs (ECR, Secrets Manager, CloudWatch Logs, STS) on that one path. This design adds no NAT gateway, internet gateway, or interface endpoints.
+
+The one exception is a free S3 gateway endpoint. Fargate downloads image layers from S3, and the endpoint keeps that traffic, the largest volume this project sends, off the Transit Gateway, where it would cost $0.02/GB.
+
+Interface endpoints for ECR, Secrets Manager, CloudWatch Logs, and STS would let tasks start even if central egress was down, but they would cost about $73/month in two AZs. They aren't needed for function and can be added later.
+
+### D5. Configuration written into the task at start
+
+`gateway.yaml` depends on values Terraform knows: the RDS endpoint, the prefix-list CIDRs, the ALB subnet CIDRs, and the GCP identifiers. Terraform renders it with `templatefile()` and passes it to a short-lived `config-init` container as an environment variable. That container writes it, along with the Google credential file, to a task volume and exits. The gateway starts after `config-init` succeeds.
+
+This means one gateway image per Claude Code version, used unchanged in both environments. A configuration change is only a new task definition revision. The file contains no secrets; they stay as `${VAR}` references that the gateway expands from ECS-injected secrets.
+
+The alternative was Anthropic's approach of baking the file into the image. That would need a separate image per environment, which breaks promotion by digest.
+
+### D6. Production availability: 2–4 tasks across AZs, Multi-AZ RDS
+
+Inside this account, no single task, AZ, or database host can take Production down:
+
+- **Compute:** at least 2 tasks at all times. The ECS scheduler spreads Fargate tasks across the two app subnets, and AZ rebalancing is turned on, so there's one task in each AZ at the minimum. Autoscaling adds up to 2 more tasks under load. If one task or one AZ fails, the remaining task keeps serving while ECS starts a replacement in the healthy AZ.
+- **Load balancer:** the ALB runs in both load balancer subnets and only routes to healthy targets.
+- **Database:** a Multi-AZ DB instance keeps a synchronous standby in a second AZ. RDS fails over automatically on host, storage, or AZ failure, usually in one to two minutes. The gateway's `store.readiness_grace_seconds: 300` keeps tasks in service during the failover. Developers who are already signed in keep working, because bearer tokens validate locally and session refreshes don't touch the store ([outage behavior](https://code.claude.com/docs/en/claude-apps-gateway-deploy)). New sign-ins wait until the failover finishes.
+- **Upstream:** a second Vertex AI upstream (another region or `global`) is listed after the primary when the models are enabled there (GCP questions G4–G6). The gateway fails over on `5xx`, `429`, and timeouts.
+
+The **Multi-AZ DB cluster** (two readable standbys, failover in about 35 seconds) was not chosen. It needs at least an `m`- or `r`-class instance at about $250+/month per node, and its faster failover adds little here because the gateway already rides through a normal Multi-AZ failover.
+
+**Instance class:** `db.t4g.small` (2 vCPUs, 2 GiB). It doubles the memory of `db.t4g.micro` for more connection and cache headroom, for about $24/month more in Multi-AZ form ($47.45 versus $23.36). The gateway's database load is light: device grants and rate-limit counters, plus a few queries per request if spend limits are turned on later. RDS runs T4g instances in unlimited CPU-credit mode, so a busy period costs extra credits instead of slowing down. If CPU stays above 40% for a sustained period, move to `db.m7g.large` (an in-place change with a Multi-AZ failover).
+
+Development deliberately skips this: one task and a single-AZ `db.t4g.micro`. A Development outage of a few minutes affects only testers.
+
+Dependencies outside this account remain: the DOT Netops Transit Gateway and central egress, the IdP, and Google. Those owners set their own availability.
+
+### D7. One customer-managed KMS key per environment
+
+State policy doesn't require customer-managed keys, so this is a design choice. Each environment has its own key, `alias/claude-gateway-<env>`, which encrypts that environment's RDS instance, secrets, CloudWatch log groups, and SNS topics. Compared with AWS-managed keys, it gives:
+
+- A hard boundary between environments. Development's roles have no permission on Production's key, so even a mis-scoped policy elsewhere can't decrypt Production data.
+- A key policy you control, so you can audit and revoke access to one environment's data in one place.
+- Encrypted SNS alerts. CloudWatch alarms and EventBridge can't publish to a topic encrypted with the AWS-managed SNS key.
+
+The two keys cost $1/month each plus requests. Automatic annual rotation is on. If you'd rather use AWS-managed keys, a module variable switches each environment back. The SNS topics would then be unencrypted.
+
+Two things don't use these keys:
+
+- **ECR repositories** use AES-256, because both environments pull from them and the images contain no secrets.
+- **ALB access logs** use S3-managed encryption (SSE-S3), the only option Elastic Load Balancing supports for log delivery.
+
+### D8. No AWS WAF on the ALBs
+
+Each ALB is internal and accepts only the state network prefix list. The AWS Managed Rules core rule set includes `SizeRestrictions_BODY`, which blocks request bodies over 8 KB, and Claude Code routinely sends larger prompts. A WAF would need that rule removed and adds little behind a private, allowlisted listener. The gateway also rate-limits sign-in per client IP itself.
+
+### D9. Two environments in one account
+
+Everything this project builds lives in DOT-Web-Internal (confirmed). Both environments share the VPC and subnets from [D10](#d10-a-project-owned-vpc-attached-to-the-transit-gateway). Because there's no account boundary between them, the separation comes from these layers:
+
+| Boundary | How |
+| - | - |
+| Network | Separate security groups. Each database admits only its own environment's task security group, and each task security group admits only its own ALB |
+| IAM | Separate execution and task roles. Each policy names only its own environment's secrets, log group, and KMS key |
+| Encryption | Separate KMS keys ([D7](#d7-one-customer-managed-kms-key-per-environment)) |
+| Google | Separate workload identity providers and service accounts ([D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar)) |
+| Sign-in | Separate OIDC client registrations. Development's is assigned only to the platform team and testers |
+| Terraform | Separate state files, so applying one environment can't change the other |
+
+Anyone with `AdministratorAccess` in the account can still reach both environments, so Production changes rely on the [release process](#release-process) and plan review rather than separate permissions. If ODOT later wants operators limited to Development, an Identity Center permission set that denies actions on `claude-gateway-prod-*` resources and the Production KMS key would add that.
+
+Both environments share the account's single outbound federation issuer. The GCP trust tells them apart by task role ARN.
+
+Environment settings:
+
+| Setting | Production | Development |
+| - | - | - |
+| Hostname | `claude-gateway.internal.dot.state.oh.us` | `claude-gateway-dev.internal.dot.state.oh.us` |
+| Gateway tasks | min 2, max 4 | min 1, max 2 |
+| RDS | `db.t4g.small`, Multi-AZ | `db.t4g.micro`, Single-AZ |
+| Backups | 14 days | 7 days |
+| RDS maintenance window | Sunday 07:00–08:00 UTC | Wednesday 07:00–08:00 UTC (before Production each week) |
+| Enhanced Monitoring | 60 s | Off |
+| Log retention (CloudWatch Logs and ALB access logs) | 30 days | 30 days |
+| Alert recipients | Critical and warning lists | Platform team on both topics |
+| Vertex AI upstreams | Primary + failover | Primary only |
+| OIDC client | Existing registration from the GCP build | New registration (GCP question G9) |
+| Google service account | Existing Vertex service account | Separate service account, if the GCP team agrees (G3) |
+
+### D10. A project-owned VPC attached to the Transit Gateway
+
+The account had no VPC, and you chose option 1: this project builds one rather than using subnets shared from a Netops VPC.
+
+- **Address space:** `10.231.230.0/23`, assigned by DOT Netops, with `10.231.230.0/24` for AZ1 and `10.231.231.0/24` for AZ2. Subnets are placed by AZ ID (`use2-az1`, `use2-az2`) rather than AZ name, because AZ names map to different physical zones in each account (Netops question N5 confirms).
+- **Two AZs:** you confirmed two are enough. They're the minimum for the ALB and for RDS Multi-AZ. At Production's minimum of 2 tasks, losing an AZ leaves one task serving until ECS starts a replacement in the other AZ, usually within a minute or two.
+- **Four subnet tiers per AZ**, each with its own route table, so each tier reaches only what it needs:
+  - **App:** gateway tasks for both environments. These are the only subnets with an internet route.
+  - **Load balancer:** both ALBs. They reach only the state network, and holding nothing else means `listen.trusted_proxies` trusts only load balancer addresses.
+  - **Data:** both RDS instances. No route leaves the VPC.
+  - **Transit Gateway attachment:** only the attachment's network interfaces, as AWS recommends.
+- **Generous sizing:** a /24 per AZ leaves room for growth. Each tier is far larger than the busiest case needs today (see [Network](#network)).
+- **Separate Terraform stack** (`infra/network`), applied once after bootstrap. Netops must associate and propagate the attachment before either environment can work, and keeping the network in its own state file means an environment apply can never change routing.
+
+The alternative, subnets shared from a Netops VPC, would avoid the $36.50/month attachment charge and the Netops routing work. It was not chosen because the gateway would share a VPC, route tables, and default security posture with Netops workloads, and changes to that VPC would depend on Netops.
+
+## Components
+
+All components below exist once per environment unless marked shared.
+
+### Network
+
+Shared by both environments. Created by the `infra/network` stack ([D10](#d10-a-project-owned-vpc-attached-to-the-transit-gateway)).
+
+**VPC** `claude-gateway`: `10.231.230.0/23`, IPv4 only, DNS resolution and DNS hostnames on, default tenancy.
+
+**Subnets** (AWS reserves 5 addresses in each):
+
+| Tier | AZ1 `use2-az1` (`us-east-2a` here) | AZ2 `use2-az2` (`us-east-2b` here) | Usable each | Holds | Busiest case per AZ |
+| - | - | - | - | - | - |
+| App | `10.231.230.0/25` | `10.231.231.0/25` | 123 | Gateway tasks, both environments | About 6 (Production 4 + Development 2, during deployments) |
+| Load balancer | `10.231.230.128/26` | `10.231.231.128/26` | 59 | Production and Development ALBs | About 16 (AWS asks for at least 8 free per ALB) |
+| Data | `10.231.230.192/27` | `10.231.231.192/27` | 27 | Production RDS primary or standby, Development RDS | 2–3 |
+| Transit Gateway | `10.231.230.224/28` | `10.231.231.224/28` | 11 | Attachment network interface | 1 |
+| Unallocated | `10.231.230.240/28` | `10.231.231.240/28` | | Reserved for later | |
+
+No subnet assigns public IP addresses. Subnets are named `claude-gateway-<tier>-az1` and `-az2`.
+
+**Route tables:**
+
+| Route table | Subnets | Routes |
+| - | - | - |
+| `claude-gateway-app` | App | Local; `0.0.0.0/0` → `tgw-06ff2337c6cc6fb3e`; S3 (`pl-` prefix list for `com.amazonaws.us-east-2.s3`) → S3 gateway endpoint |
+| `claude-gateway-alb` | Load balancer | Local; `pl-0082be12f935f8c02` (state network) → `tgw-06ff2337c6cc6fb3e` |
+| `claude-gateway-data` | Data | Local only |
+| `claude-gateway-tgw` | Transit Gateway | Local only |
+
+- The ALBs only answer developers, so their subnets route only the state network to the Transit Gateway. A route that references a prefix list counts as the list's max entries (10 here) against the 50-route quota.
+- The app subnets' default route also covers the state network, which the tasks need if the IdP is on the state network.
+- The data subnets have no route out. RDS backups, Enhanced Monitoring, and log export run on AWS's side and don't use the VPC. An administrator who needs `psql` access runs a one-off task in the app subnets.
+- Traffic arriving from the Transit Gateway lands on the attachment's interface and follows the `claude-gateway-tgw` table's local route to the ALB. Return traffic follows the ALB table back to the Transit Gateway.
+
+**Transit Gateway attachment** `claude-gateway`: the two Transit Gateway subnets, DNS support on, appliance mode off. The Transit Gateway accepts it automatically. Terraform leaves `transit_gateway_default_route_table_association` and `transit_gateway_default_route_table_propagation` unset, because the attachment owner can't set them on a Transit Gateway shared from another account. DOT Netops associates and propagates it ([handoff](#dot-netops-docshandoff-netopsmd)).
+
+**S3 gateway endpoint** on the `claude-gateway-app` route table. Its policy allows only `s3:GetObject` on `arn:aws:s3:::prod-us-east-2-starport-layer-bucket/*`, the bucket ECR serves image layers from. Any other S3 request from the app subnets to us-east-2 is denied, which also blocks a compromised task from copying data to an S3 bucket in that region.
+
+**DNS associations:**
+
+- Resolver rule `rslvr-rr-bf8731d3e8a64c6f9` (`dot.state.oh.us` → state DNS `10.16.9.13`, `10.16.1.17`)
+- Resolver rule `rslvr-rr-cb95102f13704e90a` (`proxyoit.ohio.gov`)
+- Route 53 Profile `rp-6c18176043df4437` ("netops-dns", five Netops private hosted zones)
+
+All other names resolve through the VPC's Amazon-provided resolver.
+
+**Flow logs:** all accepted and rejected traffic, to CloudWatch Logs group `/vpc/claude-gateway/flow-logs`, retained 30 days, with CloudWatch Logs' default encryption. Flow logs belong to neither environment, so they don't use an environment key.
+
+**Default security group:** managed by Terraform with no rules, so nothing that falls back to it can send or receive traffic. Default network ACLs stay at AWS defaults; security groups do the filtering.
+
+**Outputs** read by both environment stacks through `terraform_remote_state`: `vpc_id`, `vpc_cidr`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`, `tgw_attachment_id`.
+
+### Security groups
+
+Per environment:
+
+| Security group | Inbound | Outbound |
+| - | - | - |
+| `claude-gateway-<env>-alb` | TCP 443 from prefix list `pl-0082be12f935f8c02` | TCP 8080 to `claude-gateway-<env>-svc` |
+| `claude-gateway-<env>-svc` | TCP 8080 from `claude-gateway-<env>-alb` | TCP 443 to `0.0.0.0/0` (Google, AWS APIs, IdP); TCP 5432 to `claude-gateway-<env>-db` |
+| `claude-gateway-<env>-db` | TCP 5432 from `claude-gateway-<env>-svc` | None |
+
+The prefix list rule counts as 10 rules (its max entries) against the 60-rules-per-group quota. `access_control.allow_cidrs` gets the same ranges from `data.aws_ec2_managed_prefix_list` on `pl-0082be12f935f8c02`.
+
+`listen.trusted_proxies` is set to the two load balancer subnet CIDRs (`10.231.230.128/26`, `10.231.231.128/26`). Those subnets hold only the two ALBs. Production's tasks also trust Development's ALB addresses as proxies, but Development's ALB can't reach Production's tasks: `claude-gateway-prod-svc` admits only `claude-gateway-prod-alb`.
+
+### DNS
+
+| Record | Type | Value | Where |
+| - | - | - | - |
+| `claude-gateway.internal.dot.state.oh.us` | CNAME | Production ALB DNS name (output `alb_dns_name`) | State DNS (internal view) |
+| `claude-gateway-dev.internal.dot.state.oh.us` | CNAME | Development ALB DNS name | State DNS (internal view) |
+| `_<token>.claude-gateway.internal.dot.state.oh.us` | CNAME | Production ACM validation target (output `acm_validation_records`) | Public DNS (confirmed). Keep permanently for renewals |
+| `_<token>.claude-gateway-dev.internal.dot.state.oh.us` | CNAME | Development ACM validation target | Public DNS (confirmed). Keep permanently for renewals |
+
+No Route 53 hosted zone is created. The gateway doesn't need to resolve its own hostname.
+
+### Certificate
+
+- `aws_acm_certificate` for the environment's hostname, `validation_method = "DNS"`, key algorithm RSA 2048 for the widest client support.
+- `aws_acm_certificate_validation` waits until the validation CNAME exists. Terraform outputs the record, you create it, and the apply then completes.
+- EventBridge rule on `aws.acm` events for this certificate's ARN (renewal, approaching expiration, renewal action required) → the environment's warning topic.
+
+### Load balancer
+
+| Setting | Value | Why |
+| - | - | - |
+| Scheme / IP type | `internal`, `ipv4` | Requirement 1.3 |
+| Subnets | The two load balancer subnets | ALB minimum is two AZs |
+| Idle timeout | 3600 s | Requirement 3.5, Anthropic example |
+| `drop_invalid_header_fields` | `true` | Rejects malformed headers |
+| Deletion protection | `true` | Requirement 10.5 |
+| Access logs | S3 bucket `claude-gateway-<env>-alb-logs-577881328002`: SSE-S3, public access blocked, TLS-only bucket policy, ELB log delivery allowed, expiry after `var.log_retention_days` | Requirement 9.6. Logs hold client IPs, paths, and status codes, not request bodies or auth headers |
+| Cross-zone load balancing | On (ALB default) | Traffic spreads evenly across all healthy tasks, whichever AZ they're in |
+| Listener | HTTPS 443, `ELBSecurityPolicy-TLS13-1-2-2021-06`, default action forward | Requirement 2.2. No port 80 listener, so no redirects (Requirement 2.4) |
+| Target group | `ip` targets, HTTP 8080, health check `GET /readyz`, matcher `200`, interval 15 s, healthy 2, unhealthy 3 | Requirement 3.4 |
+| Deregistration delay | 30 s | Longer than the gateway's 25-second drain (Requirement 3.7) |
+
+An ALB streams responses without buffering, so SSE works without extra settings.
+
+### ECS service and task
+
+**Cluster:** `claude-gateway-<env>`, with Container Insights turned on.
+
+**Service** `claude-gateway-<env>`:
+
+| Setting | Value |
+| - | - |
+| Launch type / platform | Fargate, `LATEST` (1.4.0) |
+| Desired count | `var.gateway_min_count` at creation; afterwards managed by autoscaling (Terraform ignores changes to `desired_count`) |
+| Autoscaling | Application Auto Scaling between `var.gateway_min_count` and `var.gateway_max_count` (prod 2–4, dev 1–2). Target tracking on average CPU 60% and average memory 70%, scale-in cooldown 300 s, scale-out cooldown 60 s |
+| AZ placement | Fargate spreads tasks across the service's subnets; `availability_zone_rebalancing = "ENABLED"` moves tasks back after an AZ recovers |
+| Deployment | `minimum_healthy_percent = 100`, `maximum_percent = 200`, circuit breaker with rollback. Capacity never drops below the running count during a deployment |
+| Network | The two app subnets, `claude-gateway-<env>-svc`, `assign_public_ip = false` |
+| Load balancer | target group, container `gateway`, port 8080 |
+| Health check grace period | 60 s |
+| `enable_execute_command` | `false` in both environments |
+
+**Task definition** `claude-gateway-<env>`: 1024 CPU, 2048 MiB, `X86_64`/`LINUX`, `awsvpc`. Volumes `run-config`, `run-gcp`, and `tmp` are task-scoped and ephemeral.
+
+| Container | Image | Essential | Starts after | Mounts | Purpose |
+| - | - | - | - | - | - |
+| `config-init` | token-refresher image, command `write-config` | No | None | `run-config` (rw), `run-gcp` (rw) | Writes `/run/gateway/gateway.yaml` from `GATEWAY_YAML` and `/run/gcp/credentials.json` from `GCP_CREDENTIALS_JSON`, then exits 0 |
+| `token-refresher` | token-refresher image, command `refresh` | Yes | `config-init` SUCCESS | `run-gcp` (rw) | Writes a fresh JWT to `/run/gcp/token` every 15 min. Its health check fails if the token is missing or older than 30 min |
+| `gateway` | gateway image | Yes | `config-init` SUCCESS, `token-refresher` HEALTHY | `run-config` (ro), `run-gcp` (ro), `tmp` (rw) | Runs `claude gateway --config /run/gateway/gateway.yaml` on port 8080 |
+
+Gateway container settings:
+
+- Environment: `CLAUDE_CONFIG_DIR=/tmp/.claude`, `HOME=/tmp`, `NODE_EXTRA_CA_CERTS=/etc/claude/rds-global-bundle.pem`, `GOOGLE_APPLICATION_CREDENTIALS=/run/gcp/credentials.json`
+- Secrets: `GATEWAY_JWT_SECRET`, `OIDC_CLIENT_SECRET`, `GATEWAY_DB_PASSWORD`
+- `readonlyRootFilesystem = true`, non-root `user`, `stopTimeout = 30`
+- Logs: `awslogs` driver to `/ecs/claude-gateway-<env>`, stream prefixes `gateway` and `token-refresher`
+
+All three containers run as the same non-root UID. On Fargate, a bind-mount volume takes the ownership of the matching directory in the first image that mounts it, so the token-refresher image creates `/run/gateway` and `/run/gcp` owned by that UID. The first spike task confirms this.
+
+### Container images
+
+Shared by both environments.
+
+**Gateway image** (`images/gateway/`), based on Anthropic's [container image requirements](https://code.claude.com/docs/en/claude-apps-gateway-deploy):
+
+- Base: a glibc distroless or slim image (for example `gcr.io/distroless/cc-debian12:nonroot` or `debian:12-slim`). Luke's existing Dockerfile is preferred if it meets the list below.
+- `claude` binary: `linux-x64` from a pinned release, at least v2.1.295 (the newest feature this design uses), verified against the GPG-signed `manifest.json`.
+- `/etc/claude/rds-global-bundle.pem`, downloaded fresh at each build.
+- Non-root user. No `gateway.yaml` and nothing environment-specific in the image.
+- `build.ps1` downloads the binary, verifies it, fetches the RDS bundle, builds `linux/amd64`, pushes to ECR, and prints the digest.
+
+**Token-refresher image** (`images/token-refresher/`):
+
+- Base: `public.ecr.aws/aws-cli/aws-cli:<pinned 2.x>`, a version that includes `sts get-web-identity-token`.
+- `write-config.sh`: writes the two files with mode 0640, then exits.
+- `refresh-token.sh`: in a loop, runs `aws sts get-web-identity-token --region us-east-2 --endpoint-url https://sts.us-east-2.amazonaws.com --audience "$GCP_TOKEN_AUDIENCE" --signing-algorithm RS256 --duration-seconds 3600 --query WebIdentityToken --output text`. It writes to `token.tmp`, then renames it to `token` atomically. It sleeps 900 s after a success, retries after 60 s on failure, and logs `TOKEN_REFRESH_FAILED` on each failure.
+- `healthcheck.sh`: exits 0 if `/run/gcp/token` is non-empty and less than 1800 s old.
+
+**ECR repositories** (shared, created by the bootstrap stack): `claude-gateway` and `claude-gateway-token-refresher`. Settings:
+
+- Immutable tags, scan on push, AES-256 encryption.
+- Build tags look like `<claude-version>-<yyyymmdd>-<n>`. Promotion adds a second tag, `prod-<yyyymmdd>-<n>`, to the same digest; immutable tags still allow adding a new tag to an existing image.
+- Lifecycle rules:
+  1. Keep the 10 most recent `prod-*` images.
+  2. Keep the 20 most recent other images.
+
+  ECR doesn't let a lower-priority rule expire an image that a higher-priority rule matched. So frequent Development builds can't push out the images Production needs for rollback.
+
+Task definitions reference `repo@sha256:<digest>`.
+
+### gateway.yaml
+
+Template: `infra/modules/gateway/templates/gateway.yaml.tftpl`. Values in `<…>` come from Luke's GCP config. `$${…}` renders as a literal `${…}`, which the gateway expands at boot.
+
+```yaml
+listen:
+  host: 0.0.0.0
+  port: 8080
+  public_url: ${public_url}           # this environment's https:// hostname
+  trusted_proxies: ${jsonencode(alb_subnet_cidrs)}
+
+access_control:
+  allow_cidrs: ${jsonencode(state_cidrs)}
+
+oidc:
+  issuer: ${oidc_issuer}
+  client_id: ${oidc_client_id}        # this environment's OIDC client
+  client_secret: $${OIDC_CLIENT_SECRET}
+  # scopes must include offline_access (or the IdP's equivalent) so the CLI can refresh
+  # silently each hour (Requirement 6.7)
+  # <scopes, allowed_email_domains, groups_claim, userinfo_fallback: from the GCP build>
+
+session:
+  jwt_secret: $${GATEWAY_JWT_SECRET}
+  ttl_hours: 1                        # Requirement 6.6: removed users lose access within an hour
+
+store:
+  postgres_url: postgres://gateway@${db_host}:5432/claude_gateway?sslmode=verify-full
+  password: $${GATEWAY_DB_PASSWORD}
+  readiness_grace_seconds: 300
+
+upstreams:
+  - name: vertex-primary
+    provider: vertex
+    region: ${vertex_region}          # e.g. us-east5
+    project_id: ${gcp_project_id}
+    auth: {}                          # ADC → GOOGLE_APPLICATION_CREDENTIALS (external_account)
+%{ if vertex_failover_region != "" ~}
+  - name: vertex-failover             # tried on 5xx, 429, 401/403, 404, or timeout from the primary
+    provider: vertex
+    region: ${vertex_failover_region} # another region with the models enabled, or global
+    project_id: ${gcp_project_id}
+    auth: {}
+%{ endif ~}
+
+${managed_block}                      # managed.policies etc., copied unchanged from the GCP build
+```
+
+The password goes in `store.password`, not in the URL. Following Anthropic's note, no `sslrootcert` parameter is added to the URL; the RDS CA comes from `NODE_EXTRA_CA_CERTS`.
+
+Google credential file, `infra/modules/gateway/templates/gcp-credentials.json.tftpl` (contains no secrets):
+
+```json
+{
+  "universe_domain": "googleapis.com",
+  "type": "external_account",
+  "audience": "//iam.googleapis.com/projects/${gcp_project_number}/locations/global/workloadIdentityPools/${wif_pool_id}/providers/${wif_provider_id}",
+  "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+  "token_url": "https://sts.googleapis.com/v1/token",
+  "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${gcp_service_account_email}:generateAccessToken",
+  "credential_source": { "file": "/run/gcp/token", "format": { "type": "text" } }
+}
+```
+
+The AWS token audience (`GCP_TOKEN_AUDIENCE`) defaults to `https://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`, the form Google's docs give for the `aud` claim. The spike confirms Google accepts it.
+
+### Database
+
+| Setting | Value |
+| - | - |
+| Engine | RDS for PostgreSQL 18, the RDS default in us-east-2 (18.3 on November 23, 2026), parameter group family `postgres18`. Terraform pins the major version only, so minor upgrades apply in the maintenance window. Both `db.t4g.small` and `db.t4g.micro` are orderable with Multi-AZ and gp3 in all three AZs. Same version in both environments |
+| Class / storage | Production `db.t4g.small` (see [D6](#d6-production-availability-24-tasks-across-azs-multi-az-rds)), Development `db.t4g.micro`. gp3 20 GiB, storage autoscaling to 100 GiB |
+| Availability | Production: Multi-AZ DB instance, synchronous standby, automatic failover. Development: Single-AZ |
+| Placement | Subnet group `claude-gateway-<env>` from the two data subnets, `publicly_accessible = false` |
+| Parameter group | `rds.force_ssl = 1`, `log_min_duration_statement = 1000` (log queries slower than 1 s) |
+| Protection | `storage_encrypted` with the environment's KMS key, point-in-time recovery, backups 14 days (prod) or 7 days (dev), `deletion_protection = true`, final snapshot on delete, `copy_tags_to_snapshot` |
+| Maintenance | `auto_minor_version_upgrade = true`. Windows from the [D9](#d9-two-environments-in-one-account) table, so Development gets maintenance first each week. Backup window 05:00–06:00 UTC. Multi-AZ applies most maintenance to the standby first, then fails over |
+| Monitoring | Database Insights Standard mode (PostgreSQL has no instance-class restriction) in both. Enhanced Monitoring at 60 s in Production. `postgresql` and `upgrade` logs exported to CloudWatch Logs |
+| Credentials | Master user `gateway`, database `claude_gateway`. Password from an ephemeral `random_password`, sent with `password_wo`, and written to Secrets Manager with `secret_string_wo`, so it never enters Terraform state. Rotate by incrementing `db_password_version` (runbook) |
+
+The gateway uses the master user, as in Anthropic's example. It needs DDL rights, and each instance holds only this one database. A separate non-master role would need a Postgres provider with network access to RDS, which the admin workstation doesn't have.
+
+Connection budget, with the default pool of 5 per task:
+
+| Environment | Most tasks at once (maximum + deployment surge) | Connections needed | Available (approximate, from instance memory) |
+| - | - | - | - |
+| Production | 4 + 4 | 40 | about 200 (`db.t4g.small`) |
+| Development | 2 + 2 | 20 | about 80–110 (`db.t4g.micro`) |
+
+### Secrets
+
+| Secret | Value source | Rotation |
+| - | - | - |
+| `claude-gateway-<env>/jwt-secret` | Ephemeral `random_password` (48 characters), written with `secret_string_wo` | Runbook: prepend the new value as an array entry, wait `ttl_hours`, drop the old one |
+| `claude-gateway-<env>/oidc-client-secret` | Created empty by Terraform. The operator sets it with `aws secretsmanager put-secret-value --secret-string file://…` | When the IdP secret is rotated |
+| `claude-gateway-<env>/db-password` | Same ephemeral value as the RDS `password_wo` | Runbook: bump the version, apply, force a new deployment |
+
+All three use the environment's KMS key and a 7-day recovery window. Each environment generates its own values, so no secret is shared. Terraform state holds only ARNs.
+
+### IAM
+
+**Task execution role** `claude-gateway-<env>-exec`, trusted by `ecs-tasks.amazonaws.com` with `aws:SourceAccount = 577881328002`:
+
+- `ecr:GetAuthorizationToken` on `*`, plus `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on the two shared repository ARNs
+- `logs:CreateLogStream` and `logs:PutLogEvents` on the environment's log group ARN
+- `secretsmanager:GetSecretValue` on the environment's three secret ARNs, each ending in `-??????`
+- `kms:Decrypt` on the environment's KMS key, with the condition `kms:ViaService = secretsmanager.us-east-2.amazonaws.com`
+
+**Task role** `claude-gateway-<env>-task` (fixed name, because the GCP trust condition uses its ARN), with the same trust plus `aws:SourceArn` like `arn:aws:ecs:us-east-2:577881328002:*`:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "sts:GetWebIdentityToken",
+  "Resource": "*",
+  "Condition": {
+    "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": "<this environment's GCP_TOKEN_AUDIENCE>" },
+    "Null": { "sts:IdentityTokenAudience": "false" },
+    "NumericLessThanEquals": { "sts:DurationSeconds": 3600 },
+    "StringEquals": { "sts:SigningAlgorithm": "RS256" }
+  }
+}
+```
+
+**Account setting (shared):** `aws_iam_outbound_web_identity_federation` turns on outbound federation in the bootstrap stack. It's off today. The issuer URL is a bootstrap output.
+
+**Audit trail:** the account's existing multi-region trail, `DASOIT-Cloudtrail`, logs all read and write management events to the Control Tower log bucket. It records every Terraform apply, deployment, and secret read for both environments (Requirement 8.5), so this project creates no trail.
+
+**KMS key policy** (`alias/claude-gateway-<env>`): account root as key administrator (so IAM policies apply); the CloudWatch Logs service principal for `logs.us-east-2.amazonaws.com`, limited by encryption context to the environment's log groups; `cloudwatch.amazonaws.com` and `events.amazonaws.com` for `kms:GenerateDataKey*` and `kms:Decrypt`, so they can publish to the environment's encrypted SNS topics. RDS and Secrets Manager use the key through grants they create.
+
+### Egress
+
+Destinations the tasks reach from the app subnets, the same for both environments. Everything except the S3 layer bucket goes through the Transit Gateway to the shared services VPC. DOT Netops confirmed nothing blocks Google or the IdP; the list is kept for troubleshooting and in case filtering is added later.
+
+| Host | Port | Used by | When |
+| - | - | - | - |
+| `sts.us-east-2.amazonaws.com` | 443 | token-refresher | Every 15 min |
+| `sts.googleapis.com` | 443 | gateway | About hourly (token exchange) |
+| `iamcredentials.googleapis.com` | 443 | gateway | About hourly (service account impersonation) |
+| `<region>-aiplatform.googleapis.com` for each Vertex region used, or `aiplatform.googleapis.com` for `global` | 443 | gateway | Every inference request |
+| IdP discovery, JWKS, token, and userinfo hosts (from `oidc.issuer`) | 443 | gateway | Boot and each sign-in or refresh |
+| `api.ecr.us-east-2.amazonaws.com`, `577881328002.dkr.ecr.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start |
+| `prod-us-east-2-starport-layer-bucket.s3.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start, through the S3 gateway endpoint (stays inside AWS) |
+| `secretsmanager.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start |
+| `logs.us-east-2.amazonaws.com` | 443 | Fargate agent | Continuous |
+
+Google sees requests from the shared services VPC's public IPs (Netops question N1). If the GCP project uses VPC Service Controls, those IPs or the federated identities need an access level (G2).
+
+### Observability
+
+- Log groups `/ecs/claude-gateway-<env>` and the RDS log groups, retention `var.log_retention_days` (30 days in both environments), encrypted with the environment's KMS key.
+- SNS topics, encrypted with the environment's KMS key, with email subscriptions:
+  - `claude-gateway-<env>-critical` (`var.critical_alert_emails`): service-down conditions.
+  - `claude-gateway-<env>-warning` (`var.warning_alert_emails`): degraded conditions and notices.
+  - In Development, both lists are the platform team.
+- Alarms (both environments; thresholds that depend on task counts use the environment's values):
+
+| Alarm | Metric | Threshold | Topic |
+| - | - | - | - |
+| No healthy targets | `AWS/ApplicationELB` `HealthyHostCount` (Minimum) | < 1 for 2 × 1 min | critical |
+| Below minimum healthy | `HealthyHostCount` (Minimum) | < `gateway_min_count` for 5 min | warning |
+| ALB 5xx | `HTTPCode_ELB_5XX_Count` (Sum) | ≥ 10 in 5 min | critical |
+| Gateway 5xx | `HTTPCode_Target_5XX_Count` (Sum) | ≥ 20 in 5 min | warning |
+| Tasks below minimum | `ECS/ContainerInsights` `RunningTaskCount` | < `gateway_min_count` for 5 min | warning |
+| At scaling maximum | `RunningTaskCount` | = `gateway_max_count` for 30 min | warning (time to raise the maximum) |
+| Upstream request limit reached | Metric filter for `client requests are open` | ≥ 1 in 5 min | warning |
+| Token refresh failing | Metric filter `TOKEN_REFRESH_FAILED` on the `token-refresher` streams | ≥ 2 in 15 min | critical |
+| Google token warning | Metric filter for `Google issued an access token that expires in` | ≥ 1 in 15 min | warning |
+| RDS CPU | `CPUUtilization` | > 80% for 15 min | warning |
+| RDS storage | `FreeStorageSpace` | < 5 GiB | warning |
+| RDS connections | `DatabaseConnections` | > 60% of the instance's `max_connections` | warning |
+| RDS memory | `FreeableMemory` | < 10% of instance memory for 15 min | warning |
+
+- Event notifications:
+  - RDS event subscription for the instance's `failover`, `failure`, `low storage`, `maintenance`, and `notification` categories → warning (failure → critical).
+  - EventBridge rule for ECS `SERVICE_DEPLOYMENT_FAILED` on the environment's service → critical.
+  - The ACM EventBridge rule from [Certificate](#certificate) → warning.
+- A CloudWatch dashboard `claude-gateway-<env>` shows request count, 5xx, healthy targets, running tasks, CPU and memory, and RDS CPU, connections, and storage.
+
+### Terraform layout
+
+```
+infra/
+  bootstrap/                    # shared; applied once; local state, then migrated to S3
+    versions.tf                 # terraform >= 1.11, aws ~> 6.x
+    main.tf                     # S3 state bucket (versioned, SSE, public access block, TLS-only policy)
+                                # ECR repos + lifecycle rules
+                                # aws_iam_outbound_web_identity_federation
+    outputs.tf                  # state bucket, repo URLs, outbound_issuer_url
+  network/                      # shared; applied once after bootstrap; state key claude-gateway/network.tfstate
+    backend.tf  providers.tf  versions.tf  variables.tf  terraform.tfvars
+    vpc.tf                      # VPC, subnets, route tables, default security group
+    tgw.tf                      # Transit Gateway VPC attachment
+    endpoints.tf                # S3 gateway endpoint and policy
+    dns.tf                      # Resolver rule and Route 53 Profile associations
+    flow_logs.tf  outputs.tf
+  modules/
+    gateway/                    # everything one environment needs
+      variables.tf  outputs.tf  versions.tf
+      data.tf                   # network remote state, prefix list, caller identity
+      kms.tf  security_groups.tf  acm.tf  alb.tf  alb_logs.tf  rds.tf  secrets.tf
+      iam.tf  ecs.tf  autoscaling.tf  monitoring.tf  dashboard.tf
+      templates/gateway.yaml.tftpl  templates/gcp-credentials.json.tftpl
+  envs/
+    dev/   backend.tf  providers.tf  main.tf  terraform.tfvars   # state key claude-gateway/dev.tfstate
+    prod/  backend.tf  providers.tf  main.tf  terraform.tfvars   # state key claude-gateway/prod.tfstate
+images/
+  gateway/          Dockerfile  build.ps1
+  token-refresher/  Dockerfile  write-config.sh  refresh-token.sh  healthcheck.sh  build.ps1
+  promote.ps1       # adds the prod-* tag to a tested digest
+docs/
+  handoff-gcp.md  handoff-idp.md  handoff-dns.md  handoff-netops.md
+  developer-setup.md  runbook.md
+```
+
+- Providers: `hashicorp/aws ~> 6.x` (for `aws_iam_outbound_web_identity_federation` and write-only arguments) and `hashicorp/random ~> 3.7` (ephemeral `random_password`). Terraform ≥ 1.11. The workstation has 1.17.2.
+- Runs from the admin workstation with an SSO profile for `577881328002` / `AdministratorAccess`.
+- Apply order: `bootstrap` → `network` → DOT Netops routing → `envs/dev` → `envs/prod`.
+- Network inputs: `vpc_cidr` (`10.231.230.0/23`), the subnet CIDRs and AZ IDs from [Network](#network), `transit_gateway_id`, `state_prefix_list_id` (`pl-0082be12f935f8c02`), `resolver_rule_ids`, `route53_profile_id`, `flow_log_retention_days` (30).
+- Module inputs: `environment`, `vpc_id`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids` (all from the network stack's outputs), `state_prefix_list_id`, `hostname`, `gateway_image_digest`, `refresher_image_digest`, `gcp_project_id`, `gcp_project_number`, `vertex_region`, `vertex_failover_region`, `wif_pool_id`, `wif_provider_id`, `gcp_service_account_email`, `oidc_issuer`, `oidc_client_id`, `managed_block`, `gateway_min_count`, `gateway_max_count`, `db_instance_class`, `db_multi_az`, `db_backup_retention_days`, `db_maintenance_window`, `db_enhanced_monitoring_interval`, `use_customer_managed_key`, `critical_alert_emails`, `warning_alert_emails`, `log_retention_days` (30).
+- Module outputs: `alb_dns_name`, `acm_validation_records`, `task_role_arn`, `oidc_secret_arn`.
+- Both environments use the module by relative path. Once the code is in a Git repository, Production can pin the module to a release tag so that a module change reaches Production only when its tag is bumped.
+
+### Terraform state
+
+No state bucket exists, so the bootstrap stack creates `claude-gateway-tfstate-577881328002`:
+
+| Setting | Value |
+| - | - |
+| Versioning | On. Noncurrent state versions are kept 90 days, so an earlier state can be recovered after a bad apply |
+| Encryption | SSE-S3 default encryption. State holds no secrets, because passwords use write-only arguments |
+| Access | All four Block Public Access settings on; Object Ownership `BucketOwnerEnforced`; bucket policy denies requests without TLS (`aws:SecureTransport = false`) |
+| Deletion | `prevent_destroy = true` in Terraform and no `force_destroy`, so the bucket can't be deleted by an apply |
+| Locking | S3-native lock files (`use_lockfile = true`). No DynamoDB table is needed |
+| State keys | `claude-gateway/bootstrap.tfstate`, `claude-gateway/network.tfstate`, `claude-gateway/dev.tfstate`, `claude-gateway/prod.tfstate` |
+
+The bootstrap stack can't store its state in a bucket that doesn't exist yet. Its first apply uses local state; `terraform init -migrate-state` then moves that state into the new bucket, and the local copy is deleted.
+
+### Tags
+
+Every root stack (`bootstrap`, `network`, `envs/dev`, `envs/prod`) sets these through the AWS provider's `default_tags`, so every taggable resource gets them without per-resource code:
+
+| Key | Value | Purpose |
+| - | - | - |
+| `Project` | `claude-gateway` | Groups all of this project's resources in the console and in cost reports |
+| `Environment` | `prod`, `dev`, or `shared` (bootstrap and network resources) | Separates the environments in reports and searches |
+| `Owner` | Team distribution list (user question U2) | Who to contact about a resource |
+| `CostCenter` | ODOT cost center code (U2) | Chargeback |
+| `ManagedBy` | `terraform` | Warns people not to change the resource in the console |
+| `TerraformStack` | `bootstrap`, `network`, `envs/dev`, or `envs/prod` | Says which state file manages the resource |
+
+- `Owner` and `CostCenter` are required variables with validation, so `terraform plan` stops if either is empty.
+- Resources also get a `Name` tag, for example `claude-gateway-prod-alb`.
+- Tags reach places that don't inherit them automatically: the ECS service sets `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true`, so running tasks carry the tags; RDS sets `copy_tags_to_snapshot`.
+- To break costs down by these tags in Cost Explorer, someone with billing access activates `Project`, `Environment`, and `CostCenter` as cost allocation tags. In an AWS Organization this is done in the management account.
+
+## Release process
+
+Every change reaches Development first (Requirement 13.4–13.5).
+
+```mermaid
+flowchart LR
+  B["Build images<br/>build.ps1 → ECR<br/>(digest)"] --> D["Apply to Development<br/>envs/dev tfvars ← digest"]
+  D --> V["Verify in Development<br/>steps 4–10"]
+  V -- pass --> P["Promote<br/>promote.ps1 adds prod-* tag<br/>envs/prod tfvars ← same digest"]
+  P --> A["Apply to Production<br/>reviewed plan"]
+  A --> S["Smoke test Production<br/>steps 4–7"]
+  V -- fail --> F["Fix and rebuild"]
+```
+
+1. **Build:** run `build.ps1` for the changed image. It pushes with a build tag and prints the digest.
+2. **Development:** set the digest in `envs/dev/terraform.tfvars`, run `terraform plan`, review, and apply. If the new tasks don't become healthy, the circuit breaker rolls back.
+3. **Verify:** run [verification](#verification) steps 4–10 against Development.
+4. **Promote:** run `promote.ps1` to add the `prod-*` tag, then set the same digest in `envs/prod/terraform.tfvars`.
+5. **Production:** run `terraform plan` and confirm it changes only the expected items, then apply. Deployments are rolling with no capacity drop.
+6. **Smoke test:** run verification steps 4–7 against Production.
+7. **Rollback:** set the previous digest in `envs/prod/terraform.tfvars` and apply. A failed deployment already rolls back on its own.
+
+Configuration-only changes (`terraform.tfvars` or module code) follow steps 2–6 without a build.
+
+## Handoffs to other teams
+
+### GCP team (`docs/handoff-gcp.md`)
+
+The handoff document carries GCP questions G1–G9 from the requirements, the values below, and the commands. We provide the issuer URL from the bootstrap output.
+
+| Value | Production | Development |
+| - | - | - |
+| AWS task role (federation subject) | `arn:aws:iam::577881328002:role/claude-gateway-prod-task` | `arn:aws:iam::577881328002:role/claude-gateway-dev-task` |
+| Workload identity provider ID | `claude-gateway-prod` | `claude-gateway-dev` |
+| Service account | Existing Vertex service account | New service account, for example `claude-gateway-dev@<project>.iam.gserviceaccount.com` (G3) |
+| Vertex AI locations | Primary and failover (G4–G6) | Primary |
+
+Commands, run once per environment with `ENV`, `SA_EMAIL`, and `PROJECT_ID` set for that environment:
+
+```bash
+# Once: the pool (in the project that will hold the providers)
+gcloud iam workload-identity-pools create aws-dot-web-internal \
+  --project="$PROJECT_ID" --location=global --display-name="AWS DOT-Web-Internal"
+
+# Per environment: ENV=prod or ENV=dev
+gcloud iam workload-identity-pools providers create-oidc "claude-gateway-${ENV}" \
+  --project="$PROJECT_ID" --location=global --workload-identity-pool=aws-dot-web-internal \
+  --issuer-uri="<OUTBOUND_ISSUER_URL>" \
+  --attribute-mapping="google.subject=assertion.sub" \
+  --attribute-condition="assertion.sub == 'arn:aws:iam::577881328002:role/claude-gateway-${ENV}-task'"
+
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --project="$PROJECT_ID" --role=roles/iam.workloadIdentityUser \
+  --member="principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/aws-dot-web-internal/subject/arn:aws:iam::577881328002:role/claude-gateway-${ENV}-task"
+```
+
+The GCP team also needs to check:
+
+- Each service account has `roles/aiplatform.user` on its Vertex AI project.
+- The `sts.googleapis.com`, `iamcredentials.googleapis.com`, and `aiplatform.googleapis.com` APIs are enabled.
+- The org policy `constraints/iam.workloadIdentityPoolProviders` allows the AWS issuer, if it's set (G2).
+- VPC Service Controls, if they're on, allow the shared services VPC's egress IPs (from Netops, N1) or these identities (G2).
+- The Claude models and quotas are in place in each location the gateway uses (G4–G7).
+
+### IdP owners (`docs/handoff-idp.md`)
+
+- Production: confirm the existing registration's redirect URI is `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`.
+- Development: a new OIDC web registration with redirect URI `https://claude-gateway-dev.internal.dot.state.oh.us/oauth/callback`, the same scopes and group claims as Production, assigned only to the platform team and named testers (G9).
+- Both client secrets go directly into each environment's `oidc-client-secret` in Secrets Manager. They're never sent by email or chat.
+
+### DNS (`docs/handoff-dns.md`)
+
+The four records from [DNS](#dns), plus how to check them: `nslookup <hostname>` from a state machine returns only `10.x`, `172.16–31.x`, or `192.168.x` addresses.
+
+### DOT Netops (`docs/handoff-netops.md`)
+
+Netops questions N1, N3, N5, and N6 from the requirements, and this request, sent after the network stack is applied:
+
+| Item | Value |
+| - | - |
+| Attachment | `claude-gateway`, ID from network output `tgw_attachment_id`, account `577881328002`, VPC `10.231.230.0/23` |
+| Attachment subnets | `10.231.230.224/28` (`use2-az1`), `10.231.231.224/28` (`use2-az2`) |
+| Association | The Transit Gateway route table Netops uses for spoke VPCs (N3) |
+| Propagation | `10.231.230.0/23` into the route tables that carry state network traffic and shared services VPC return traffic (N3) |
+| Default route | Confirm the spoke route table sends `0.0.0.0/0` to the shared services VPC |
+| State side | Any firewall or on-premises route changes so `10.0.0.0/8` and `192.168.0.0/16` reach `10.231.230.0/23` on TCP 443 (N3) |
+| Our routes | App subnets: `0.0.0.0/0` → Transit Gateway. Load balancer subnets: `pl-0082be12f935f8c02` → Transit Gateway. Data and attachment subnets: local only |
+
+Netops replies when routing is done; the network check in [Verification](#verification) step 1 then runs. The [Egress](#egress) table goes with the request for reference.
+
+### Developers (`docs/developer-setup.md`)
+
+- Claude Code v2.1.195 or later. v2.1.295 or later to use user-level settings.
+- Managed settings (MDM) or `~/.claude/settings.json`: `forceLoginMethod: "gateway"`, `forceLoginGatewayUrl: "https://claude-gateway.internal.dot.state.oh.us"`, and `parentSettingsBehavior: "merge"` (managed settings only).
+- Testers set `forceLoginGatewayUrl` to the Development URL instead, in their user settings only. MDM always points at Production.
+- The published SHA-256 certificate fingerprint for each environment, to compare at the first-connect prompt.
+- If the machine uses an HTTPS proxy, add both hostnames to `NO_PROXY`, so certificate pin checks aren't skipped.
+- State machines run Netskope, which re-signs inspected HTTPS with `ca.stateofohio.goskope.com`. Both gateway hostnames need a Netskope do-not-decrypt exception (Netops question N6). Otherwise the trust prompt shows Netskope's certificate instead of the gateway's, and sign-in can fail with a certificate-mismatch error.
+
+## Failure modes
+
+| Failure | Effect | Detection | Recovery |
+| - | - | - | - |
+| Task crash or OOM | Production: streams on that task drop and developers retry; the other task keeps serving. Development: about 1 min outage | Below-minimum-healthy alarm | ECS replaces the task in about a minute |
+| AZ outage | Production's task in that AZ stops; the ALB routes to the other AZ, where one task serves until ECS starts a second there. RDS fails over if the primary was in that AZ. Development may be down until the AZ returns, if its task or database was there | Below-minimum-healthy alarm, RDS failover event | ECS starts replacements in the healthy AZ and rebalances when the AZ returns |
+| Load spike | Requests queue inside a task at its 256-request limit | Upstream-request-limit and at-maximum alarms | Autoscaling adds tasks up to the maximum. Raise `gateway_max_count` if the at-maximum alarm fires |
+| Bad release | Caught in Development before promotion. If it reaches Production, new tasks fail boot (the gateway fails closed on config, Postgres, OIDC) and old tasks keep serving | Development verification; circuit breaker and deployment-failed event | Fix and rebuild; automatic rollback in Production |
+| RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
+| Primary Vertex AI region errors or throttles | Production requests fail over to the second upstream | Gateway logs, 5xx alarm if both fail | Automatic, when `vertex_failover_region` is set |
+| `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour, then inference returns 502 | `TOKEN_REFRESH_FAILED` alarm; the refresher health check marks the task unhealthy after 30 min | Fix the policy or egress. The task restarts on its own |
+| Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
+| Transit Gateway attachment not associated or propagated, or a Netops route change | No traffic in or out: developers can't connect, tasks can't pull images or reach Google | Verification step 1; in operation, no-healthy-targets and deployment-failed alarms | DOT Netops fixes the route tables |
+| Shared services VPC egress outage, or filtering added later | Running tasks keep serving signed-in developers until their Google token expires (up to about 1 hour), then inference fails. New tasks can't start, because ECR, Secrets Manager, and CloudWatch Logs are unreachable | Token refresh and 5xx alarms, deployment-failed event | DOT Netops restores egress. Interface endpoints ([D4](#d4-egress-through-the-transit-gateway-to-the-shared-services-vpc)) would let tasks start during such an outage |
+| Certificate renewed | Every developer using that environment sees the trust prompt again | ACM EventBridge notification | Republish the fingerprint |
+| State DNS resolver drops private answers for public names (DNS rebinding protection) | `/login` can't resolve the gateway | Verification step 4 | Exempt `elb.amazonaws.com` on the resolver, or switch to an NLB with A records |
+
+## Verification
+
+These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs on every change. Run the other applicable steps in Development first, then in Production.
+
+1. **Network (once, before either environment, Requirement 11.8):** after Netops confirms routing, run a one-off Fargate task in an app subnet with the AWS CLI image. It must reach `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` over 443, and resolve a known `dot.state.oh.us` name to a private address through the shared Resolver rule. The Transit Gateway attachment must show `available`, and flow logs must show accepted traffic to and from the Transit Gateway subnets.
+2. **Static checks (every change):** `terraform fmt -check`, `terraform validate`, and a reviewed `terraform plan` per stack. An environment plan must show no changes to the network stack or the other environment, and a network plan must show no changes to Netops resources.
+3. **Federation spike (once per environment, before its full stack):** run the token-refresher image as a one-off Fargate task with `claude-gateway-<env>-task`. It gets a token, exchanges it at Google STS, impersonates the environment's service account, and calls Vertex AI `count-tokens:rawPredict`. This confirms the SCPs, the RS256 audience form, the Google bindings, egress, and volume permissions. In Development, also confirm that a token for the Production audience is refused, which shows the IAM condition works.
+4. **DNS:** from a state machine, `Resolve-DnsName <hostname>` returns only RFC 1918 addresses and no AAAA records.
+5. **Discovery:** `curl https://<hostname>/.well-known/oauth-authorization-server` returns `issuer` equal to the environment's Public URL, with a trusted certificate.
+6. **Store:** `curl -X POST https://<hostname>/oauth/device_authorization` returns a `user_code` and `verification_uri`.
+7. **End to end:** a developer runs `/login`, signs in, and gets a model response. CloudWatch shows the request, and GCP shows Vertex AI usage from the environment's service account.
+8. **Long stream:** a prompt that causes extended thinking with more than 60 s between output tokens completes without a dropped-stream error.
+9. **Access control:** a request from outside the state prefix list is refused (security group), and an inbound check from the internet fails. A Development task can't connect to Production's database endpoint on 5432.
+10. **Rollback:** deploying a deliberately bad config in Development rolls back automatically, then the good revision is redeployed.
+11. **Resilience (Production, before go-live, Requirement 11.7):**
+    - Stop one task with `aws ecs stop-task` while a developer streams on the other. Only requests on the stopped task drop, and the service returns to 2 healthy tasks.
+    - Run `aws rds reboot-db-instance --force-failover` while a signed-in developer sends requests. Their inference keeps working, and new sign-ins resume after the failover.
+    - Raise the minimum to 4, confirm 4 healthy targets across AZs, then return it to 2. No errors occur.
+    - If `vertex_failover_region` is set, point the primary at a region without the models in a test revision and confirm requests succeed through the failover upstream.
+12. **Restore drill (Production):** restore the latest automated backup to a new instance, confirm the gateway schema is present, then delete the copy. The runbook records the time it took.
+
+## Cost estimate
+
+us-east-2 on-demand prices from the AWS Price List (read in November 2026), at 730 hours per month. Vertex AI inference is billed in GCP and doesn't change.
+
+| Item | Rate | Production | Development |
+| - | - | - | - |
+| Fargate tasks, 1 vCPU + 2 GB, x86 | $0.04048/vCPU-h + $0.004445/GB-h | 2 tasks: $72.08 | 1 task: $36.04 |
+| ALB hourly | $0.0225/h | $16.43 | $16.43 |
+| ALB capacity units (estimate) | $0.008/LCU-h | ~$3–4 | ~$1–2 |
+| RDS instance | `db.t4g.small` Multi-AZ $0.065/h; `db.t4g.micro` Single-AZ $0.016/h | $47.45 | $11.68 |
+| RDS gp3 storage, 20 GiB | Multi-AZ $0.23/GB-month; Single-AZ $0.115/GB-month | $4.60 | $2.30 |
+| RDS backups (free up to the provisioned storage size) | | ~$0 | ~$0 |
+| KMS customer-managed key | $1/key + requests | ~$1–2 | ~$1 |
+| Secrets Manager, 3 secrets | $0.40 each | $1.20 | $1.20 |
+| CloudWatch Logs, Container Insights, alarms, dashboard (and Enhanced Monitoring in Production) | usage-based | ~$10–15 | ~$5–8 |
+| S3 ALB access logs, Transit Gateway data processing ($0.02/GB) | usage-based | ~$1–2 | ~$1 |
+| ACM public certificate, Database Insights Standard | free | $0 | $0 |
+| **Total per environment** | | **≈ $158–166** | **≈ $76–81** |
+
+Shared by both environments:
+
+| Item | Rate | Monthly |
+| - | - | - |
+| Transit Gateway VPC attachment (billed to this account, the VPC owner) | $0.05/h | $36.50 |
+| VPC flow logs to CloudWatch Logs (estimate) | $0.50/GB ingested | ~$1–3 |
+| S3 gateway endpoint | free | $0 |
+| ECR storage (about 2 GB) and the S3 state bucket | usage-based | ~$1 |
+| **Shared total** | | **≈ $38–41** |
+
+**Both environments and the shared network together: about $273–288 per month.**
+
+Autoscaling adds $36.04 per extra task per month while it runs, so a full month at Production's maximum of 4 tasks would add $72.08.
+
+Next sizes up and other options for Production:
+
+| Change | Monthly difference |
+| - | - |
+| RDS `db.t4g.medium` Multi-AZ ($0.129/h) | +$46.72 |
+| RDS `db.m7g.large` Multi-AZ ($0.337/h), for sustained database load | +$198.56 |
+| Raise the task minimum from 2 to 4 (2 per AZ), so losing an AZ still leaves 2 tasks serving | +$72.08 |
+| Graviton (ARM64) tasks instead of x86 | −$7.20 per task, in either environment. Needs `linux-arm64` builds of both images |
+| AWS-managed keys instead of customer-managed keys | −$1 per environment |
+| Interface endpoints for ECR (2), Secrets Manager, CloudWatch Logs, and STS in both AZs, so tasks can start during an egress outage | about +$73 (shared) |
+
+Egress costs in the shared services VPC (NAT processing, internet data transfer) land in the DOT Netops account and are small at this volume.
+
+## Risks and how the plan handles them
+
+| Risk | Likelihood | Handling |
+| - | - | - |
+| An Organization policy blocks `iam:EnableOutboundWebIdentityFederation` or `sts:GetWebIdentityToken` | Low. An IAM policy simulation on November 23, 2026 found both allowed by IAM and SCPs; it doesn't cover resource control policies | Bootstrap and the Development federation spike run first and confirm it for real. Escalate to the Organization admins (management account `538276462496`) if denied |
+| The gateway doesn't accept a file-sourced `external_account` credential through `auth: {}` | Low. Anthropic's troubleshooting docs describe `external_account` files | The spike runs `claude gateway` with the credential file and a Vertex `count_tokens` call before the full rollout |
+| Egress or DNS filtering blocks Google or the IdP | Low. Netops confirmed nothing blocks them | The network check (verification step 1) and the federation spike confirm it before any environment is deployed |
+| Netops routing for the new attachment is delayed | Medium | The network stack and Netops handoff go first. Image builds and GCP federation setup proceed in parallel; only environment deployment waits |
+| Netops' "AZ1" and "AZ2" aren't `use2-az1` and `use2-az2` | Low | Traffic still works, with some cross-AZ hops. Confirm N5 before applying the network stack; subnets can be recreated freely until the environments exist |
+| An ACM validation CNAME is removed from public DNS | Low | ACM renewal fails, and the certificate eventually expires. ACM's "renewal action required" event alerts the warning topic well before expiry, and the DNS handoff marks the records as permanent |
+| A change reaches Production before Development | Medium without process | Release process, separate state files, plan review. Pin Production to module release tags once the code is in Git |
+| A mistake in one environment's policies exposes the other (shared account and VPC) | Low | Per-environment security groups, IAM policies, and KMS keys; verification step 9 tests database isolation. Both environments stay in one account by decision, so these layers are the boundary |
+| Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
+| Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
+| Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| Vertex AI quota too low for the developer count | Medium | GCP team checks quotas before go-live (G7). The gateway's `429` handling and failover upstream absorb short bursts |

@@ -1,0 +1,35 @@
+flowchart TB
+  INET["Internet<br/>Vertex AI, Google STS, IdP, AWS APIs"]
+
+  subgraph STATE["State network: 10.0.0.0/8, 192.168.0.0/16"]
+    LAP["Developer laptops"]
+  end
+
+  subgraph NETOPS["DOT Netops account 767397785173"]
+    SSV["Shared services VPC<br/>internet egress"]
+    TGW["Transit Gateway tgw-06ff2337c6cc6fb3e<br/>Netops associates our attachment<br/>and propagates 10.231.230.0/23 (N3)"]
+    DNSR["Shared DNS rules and Profile netops-dns<br/>dot.state.oh.us forwarded to state DNS<br/>10.16.9.13, 10.16.1.17"]
+  end
+
+  subgraph ACCT["DOT-Web-Internal 577881328002, us-east-2"]
+    subgraph VPC["VPC claude-gateway 10.231.230.0/23 · AZ1 use2-az1 = 10.231.230.0/24 · AZ2 use2-az2 = 10.231.231.0/24"]
+      TGWS["TGW attachment subnets<br/>10.231.230.224/28 · 10.231.231.224/28<br/>local routes only"]
+      ALBS["Load balancer subnets<br/>10.231.230.128/26 · 10.231.231.128/26<br/>prod ALB, dev ALB<br/>route: state network to TGW"]
+      APPS["App subnets<br/>10.231.230.0/25 · 10.231.231.0/25<br/>prod tasks, dev tasks<br/>route: 0.0.0.0/0 to TGW"]
+      DATA["Data subnets<br/>10.231.230.192/27 · 10.231.231.192/27<br/>prod RDS primary + standby, dev RDS<br/>local routes only"]
+      S3E["S3 gateway endpoint<br/>free, ECR image layers only"]
+    end
+    FL["VPC flow logs<br/>CloudWatch, 30 days"]
+  end
+
+  INET <-.-> SSV
+  LAP -- "HTTPS 443" --> TGW
+  SSV <-. "0.0.0.0/0" .-> TGW
+  TGW <-- "all traffic in and out" --> TGWS
+  TGWS -- "local route" --> ALBS
+  ALBS -- "8080" --> APPS
+  APPS -- "5432" --> DATA
+  APPS -. "outbound to TGW" .-> TGWS
+  APPS --> S3E
+  APPS -.-> FL
+  DNSR -. "DNS lookups" .- APPS

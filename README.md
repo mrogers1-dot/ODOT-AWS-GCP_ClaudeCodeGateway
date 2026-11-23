@@ -1,0 +1,148 @@
+# Claude Code Gateway on AWS (ODOT)
+
+ODOT built a Claude Code gateway in Google Cloud, but OIT has no private network connection to Google Cloud yet. Claude Code only connects to a gateway whose address is private, so the gateway can't be opened to developers from there.
+
+This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, which reaches the state network through the DOT Netops Transit Gateway. The gateway is Anthropic's [Claude apps gateway](https://code.claude.com/docs/en/claude-apps-gateway). It keeps sending model requests to Claude on Google Cloud Vertex AI, over outbound HTTPS.
+
+## Status
+
+| Phase | Status |
+| - | - |
+| Requirements | Drafted. Review in progress |
+| Design | Drafted |
+| Implementation tasks | Not started |
+| Build | Not started. Nothing has been created in AWS |
+| Production go-live | Not scheduled |
+
+Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+
+## Architecture at a glance
+
+![Network topology](diagrams/network-topology-option1.png)
+
+[PDF version](diagrams/network-topology-option1.pdf)
+
+| Item | Value |
+| - | - |
+| AWS account | DOT-Web-Internal (`577881328002`), `us-east-2` |
+| Environments | Production: `claude-gateway.internal.dot.state.oh.us`, for all developers<br>Development: `claude-gateway-dev.internal.dot.state.oh.us`, for the platform team and testers |
+| Network | A new VPC, `claude-gateway` (`10.231.230.0/23`, two Availability Zones), attached to the Netops Transit Gateway `tgw-06ff2337c6cc6fb3e`. Internet traffic goes through the Netops shared services VPC |
+| Entry point | One internal Application Load Balancer per environment, HTTPS with an ACM certificate, reachable only from the state network |
+| Compute | ECS on Fargate. Production runs 2–4 tasks, Development 1–2 |
+| Database | RDS for PostgreSQL 18. Production `db.t4g.small` Multi-AZ, Development `db.t4g.micro` |
+| Model provider | Claude on Vertex AI. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys |
+| Developer sign-in | The state OIDC identity provider. Sessions last 1 hour and renew silently |
+| Infrastructure as code | Terraform |
+| Estimated cost | About $273–288 per month for both environments and the shared network (Vertex AI usage is billed in GCP) |
+
+## Repository layout
+
+```
+.
+├── README.md                          This file
+├── CHANGELOG.md                       Dated record of every change and decision
+├── GCP_SourceEmail_Document.txt       The original request
+├── .aws/config                        AWS CLI sign-in profile for this project (no credentials)
+├── .kiro/
+│   ├── specs/claude-gateway-aws/
+│   │   ├── requirements.md            Requirements, confirmed environment facts, open questions
+│   │   └── design.md                  Design, decisions D1–D10, costs, risks, verification
+│   └── hooks/                         Kiro agent hooks used on this project
+└── diagrams/
+    ├── network-topology-option1.mmd   Diagram source (Mermaid)
+    ├── network-topology-option1.pdf   Exported diagram
+    ├── network-topology-option1.png   Exported diagram
+    └── export-pdf.ps1                 Regenerates the PDF and PNG
+```
+
+The design plans `infra/` (Terraform), `images/` (container builds), and `docs/` (handoffs and runbook) folders. They'll be added when implementation starts.
+
+## Key decisions
+
+| Decision | Choice | Details |
+| - | - | - |
+| Hosting | ECS Fargate behind an internal ALB, published with a CNAME in state DNS | Design D1 |
+| Certificates | ACM public certificates, validated by CNAME records in public DNS, renewed automatically | Design D2 |
+| Google credentials | AWS IAM outbound identity federation and a token-refresher sidecar. No service account keys | Design D3 |
+| Internet egress | Through the Transit Gateway to the Netops shared services VPC. No NAT gateway or internet gateway | Design D4 |
+| Gateway configuration | `gateway.yaml` rendered by Terraform and written into each task at start | Design D5 |
+| Availability | Production: at least 2 tasks across two AZs and a Multi-AZ database | Design D6 |
+| Encryption | One customer-managed KMS key per environment | Design D7 |
+| Web application firewall | None. The ALBs are private and allow only the state network | Design D8 |
+| Environments | Production and Development, both in DOT-Web-Internal | Design D9 |
+| Network | A VPC this project builds and attaches to the Transit Gateway | Design D10 |
+| Session length | 1 hour | Requirement 6.6 |
+| Log retention | 30 days | Requirement 13.6 |
+
+## Open items
+
+Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway-aws/requirements.md#open-questions).
+
+| Owner | Items |
+| - | - |
+| GCP team (with Luke) | G1–G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, Vertex AI locations and failover, the `global` endpoint, quotas, the GCP build files, and a Development OIDC registration |
+| DOT Netops | N1: egress public IPs<br>N3: Transit Gateway route table association and propagation, and state firewall changes<br>N5: what "AZ1" and "AZ2" mean<br>N6: Netskope do-not-decrypt exceptions for the gateway hostnames |
+| Project owner | U2: values for the `Owner` and `CostCenter` tags<br>U3 (optional): Amazon Bedrock as a fallback model provider |
+| Requirements review | In progress, one question at a time. The session length question is answered |
+
+## Working in this repository
+
+### AWS CLI sign-in
+
+The AWS CLI profile lives in this repository's `.aws/config`, not in your user folder, so point the CLI at it first. The setting lasts until you close the terminal.
+
+```powershell
+$env:AWS_CONFIG_FILE = "$PWD\.aws\config"
+aws sso login --profile dot-web-internal
+aws sts get-caller-identity --profile dot-web-internal
+```
+
+The profile uses the `AdministratorAccess` permission set in `577881328002`. So far it has been used only for read-only discovery.
+
+### Git on state workstations
+
+Netskope inspects HTTPS on state machines and re-signs certificates with `ca.stateofohio.goskope.com`. Windows trusts that certificate, but Git's default OpenSSL backend doesn't, and fails with `self-signed certificate in certificate chain`. Use the Windows certificate store instead:
+
+```powershell
+git -c http.sslBackend=schannel clone https://github.com/mrogers1-dot/ODOT-AWS-GCP_ClaudeCodeGateway.git
+cd ODOT-AWS-GCP_ClaudeCodeGateway
+git config http.sslBackend schannel
+```
+
+The last command saves the setting for this clone only.
+
+### Regenerating the diagram
+
+Edit `diagrams/network-topology-option1.mmd`, then run:
+
+```powershell
+cd diagrams
+.\export-pdf.ps1 -Source .\network-topology-option1.mmd -Title "<title>" -Subtitle "<subtitle with today's date>"
+```
+
+The script needs Microsoft Edge and internet access, because it loads Mermaid from the jsDelivr CDN. It writes the PDF and PNG next to the source, and stops with an error if either file isn't written.
+
+### Kiro hooks
+
+The `.kiro/hooks` folder holds three agent hooks:
+
+- `analyze-requirements` reviews `requirements.md` each time it's saved.
+- `simon-vibe` sets how the agent works on each prompt.
+- `spec-alignment-check` checks requirements, design, and tasks against each other. It's turned off until tasks exist.
+
+### Keeping the record current
+
+- Add a [CHANGELOG.md](CHANGELOG.md) entry for every change to the spec, the diagrams, or the infrastructure, and for every decision.
+- Update the Status table above when a phase changes.
+- Never commit secrets. Passwords, client secrets, and the JWT signing key live only in AWS Secrets Manager, and `.gitignore` excludes Terraform state and AWS credential files.
+
+## Source material
+
+- [Claude apps gateway overview](https://code.claude.com/docs/en/claude-apps-gateway)
+- [Deploy Claude apps gateway on AWS](https://code.claude.com/docs/en/claude-apps-gateway-on-aws)
+- [Gateway deployment and operations](https://code.claude.com/docs/en/claude-apps-gateway-deploy)
+- [Gateway configuration reference](https://code.claude.com/docs/en/claude-apps-gateway-config)
+- [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound.html)
+- [Google Workload Identity Federation with OIDC providers](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-providers)
+
+Maintainer: Matt Rogers

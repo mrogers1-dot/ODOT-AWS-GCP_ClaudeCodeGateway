@@ -1,0 +1,14 @@
+Hey Kevin,
+
+We have been working to get the Claude Code Gateway opened in our GCP environment for a couple weeks.  Luke was able to get everything completed except we are now stuck because OIT currently has no private network connectivity to Google Cloud.  They are working on it, but it could be months before they have something in place.  Below is information Luke has compiled on the issue, and I have included on this thread to help answer any questions you have.  Could someone from your team help us with an alternative solution?
+
+Here's some more info on what we need for the Claude gateway setup workaround. Not exactly sure who to send this to but I think this may be best for whoever would be considered the AWS or Azure Cloud Architect, or maybe the infrastructure team as well.
+
+The team is deploying an internal AI developer tool (Claude Code Gateway) and we need a lightweight container host on an existing subnet that already has private state VPN/network connectivity. The gateway stack is built on our GCP, because Claude Code strictly requires the gateway URL to live on a private internal IP address, our network has to be able to route privately to wherever the gateway container lives.  OIT said that the state currently has no private network connectivity to Google Cloud.
+
+Could you help us with the following resources:
+
+Container Hosting: A small serverless container instance (such as AWS ECS / Fargate or Azure Container Apps). It is a lightweight Node.js gateway
+Database: A small, managed PostgreSQL database (such as AWS RDS or Azure Flexible Server).
+DNS / IP: An internal IP address on a connected subnet so we can point our domain claude-gateway.internal.dot.state.oh.us to it.
+Outbound Access: The container just needs standard outbound HTTPS (Port 443) to the internet so it can talk to Google Cloud's Vertex AI APIs.
