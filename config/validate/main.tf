@@ -1,0 +1,178 @@
+# Checks config/settings.yaml with Terraform's own YAML parser, the same one every
+# stack uses to read it. Run it through ..\validate.ps1, which also lists values that
+# are still null. This configuration has no providers and creates nothing.
+
+terraform {
+  required_version = ">= 1.11"
+}
+
+variable "settings_path" {
+  description = "Path to the settings file to check."
+  type        = string
+  default     = "../settings.yaml"
+}
+
+locals {
+  s    = yamldecode(file(var.settings_path))
+  envs = local.s.environments
+  azs  = local.s.network.availability_zones
+
+  # Retention periods CloudWatch Logs accepts.
+  cloudwatch_retention_days = [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+
+  # Every subnet, with the AZ block it must sit inside.
+  subnets = flatten([
+    for az in local.azs : [
+      for tier, cidr in az.subnets : { name = "${az.id} ${tier}", cidr = cidr, block = az.cidr }
+    ]
+  ])
+
+  all_cidrs     = concat([local.s.network.vpc_cidr], [for az in local.azs : az.cidr], [for sn in local.subnets : sn.cidr])
+  invalid_cidrs = [for c in local.all_cidrs : tostring(c) if !can(cidrnetmask(c))]
+
+  # Block "outer" contains block "inner" when inner's prefix is at least as long and
+  # inner's address, cut to outer's prefix length, is outer's network address.
+  az_outside_vpc = [
+    for az in local.azs : "${az.id} ${az.cidr}" if !try(
+      tonumber(split("/", az.cidr)[1]) >= tonumber(split("/", local.s.network.vpc_cidr)[1]) &&
+      cidrhost("${split("/", az.cidr)[0]}/${split("/", local.s.network.vpc_cidr)[1]}", 0) == cidrhost(local.s.network.vpc_cidr, 0),
+      false
+    )
+  ]
+
+  subnet_outside_az = [
+    for sn in local.subnets : "${sn.name} ${sn.cidr}" if !try(
+      tonumber(split("/", sn.cidr)[1]) >= tonumber(split("/", sn.block)[1]) &&
+      cidrhost("${split("/", sn.cidr)[0]}/${split("/", sn.block)[1]}", 0) == cidrhost(sn.block, 0),
+      false
+    )
+  ]
+
+  # Two CIDR blocks overlap exactly when one contains the other.
+  overlapping_subnets = flatten([
+    for i, a in local.subnets : [
+      for j, b in local.subnets : "${a.name} ${a.cidr} and ${b.name} ${b.cidr}" if j > i && try(
+        (
+          tonumber(split("/", b.cidr)[1]) >= tonumber(split("/", a.cidr)[1]) &&
+          cidrhost("${split("/", b.cidr)[0]}/${split("/", a.cidr)[1]}", 0) == cidrhost(a.cidr, 0)
+          ) || (
+          tonumber(split("/", a.cidr)[1]) >= tonumber(split("/", b.cidr)[1]) &&
+          cidrhost("${split("/", a.cidr)[0]}/${split("/", b.cidr)[1]}", 0) == cidrhost(b.cidr, 0)
+        ),
+        false
+      )
+    ]
+  ])
+
+  az_ids = [for az in local.azs : az.id]
+
+  hostnames     = { for env, e in local.envs : env => e.hostname }
+  bad_hostnames = [for env, h in local.hostnames : "${env}: ${h}" if !can(regex("^[a-z0-9-]+\\.internal\\.dot\\.state\\.oh\\.us$", h))]
+
+  alert_lists = flatten([
+    for env, e in local.envs : [
+      { name = "${env} critical", emails = try(e.alerts.critical_emails, null) },
+      { name = "${env} warning", emails = try(e.alerts.warning_emails, null) },
+    ]
+  ])
+  empty_alert_lists = [for l in local.alert_lists : l.name if try(length(l.emails), 0) == 0]
+  bad_emails = flatten([
+    for l in local.alert_lists : [
+      for m in try(tolist(l.emails), []) : "${l.name}: ${m}" if !can(regex("^[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}$", m))
+    ]
+  ])
+
+  bad_task_counts = [for env, e in local.envs : env if !try(e.gateway.min_tasks >= 1 && e.gateway.min_tasks <= e.gateway.max_tasks, false)]
+  bad_session_ttl = [for env, e in local.envs : env if !try(e.gateway.session_ttl_hours >= 1 && e.gateway.session_ttl_hours <= 24, false)]
+
+  digests = flatten([
+    for env, e in local.envs : [
+      { name = "${env} gateway", value = try(e.gateway.gateway_image_digest, null) },
+      { name = "${env} token refresher", value = try(e.gateway.refresher_image_digest, null) },
+    ]
+  ])
+  bad_digests = [for d in local.digests : d.name if d.value != null && !can(regex("^sha256:[0-9a-f]{64}$", d.value))]
+
+  retention_values = concat(
+    [{ name = "network flow logs", days = try(local.s.network.flow_log_retention_days, null) }],
+    [for env, e in local.envs : { name = "${env} logs", days = try(e.logs.retention_days, null) }],
+  )
+  bad_retention = [for r in local.retention_values : r.name if !try(contains(local.cloudwatch_retention_days, r.days), false)]
+}
+
+output "result" {
+  value = "All format checks passed."
+
+  precondition {
+    condition     = can(regex("^[0-9]{12}$", local.s.aws.account_id))
+    error_message = "aws.account_id must be a 12-digit string in quotes."
+  }
+  precondition {
+    condition     = local.s.aws.region == "us-east-2"
+    error_message = "aws.region must be us-east-2, where the DOT Netops Transit Gateway is."
+  }
+  precondition {
+    condition     = join(",", sort(keys(local.envs))) == "dev,prod"
+    error_message = "environments must have exactly two entries, prod and dev (Requirement 13.1)."
+  }
+  precondition {
+    condition     = length(local.invalid_cidrs) == 0
+    error_message = "Not valid CIDR blocks: ${join(", ", local.invalid_cidrs)}."
+  }
+  precondition {
+    condition     = length(local.az_ids) == 2 && length(distinct(local.az_ids)) == 2 && alltrue([for id in local.az_ids : can(regex("^use2-az[0-9]+$", id))])
+    error_message = "network.availability_zones must list exactly two different us-east-2 AZ IDs, such as use2-az1 (Requirement 14.2)."
+  }
+  precondition {
+    condition     = length(local.az_outside_vpc) == 0
+    error_message = "AZ blocks outside network.vpc_cidr: ${join("; ", local.az_outside_vpc)}."
+  }
+  precondition {
+    condition     = length(local.subnet_outside_az) == 0
+    error_message = "Subnets outside their AZ block: ${join("; ", local.subnet_outside_az)}."
+  }
+  precondition {
+    condition     = length(local.overlapping_subnets) == 0
+    error_message = "Overlapping subnets: ${join("; ", local.overlapping_subnets)}."
+  }
+  precondition {
+    condition     = length(local.bad_hostnames) == 0
+    error_message = "Hostnames must look like <name>.internal.dot.state.oh.us: ${join("; ", local.bad_hostnames)}."
+  }
+  precondition {
+    condition     = length(distinct(values(local.hostnames))) == length(local.hostnames)
+    error_message = "Each environment needs its own hostname."
+  }
+  precondition {
+    condition     = length(local.empty_alert_lists) == 0
+    error_message = "Alert lists with no addresses: ${join(", ", local.empty_alert_lists)}."
+  }
+  precondition {
+    condition     = length(local.bad_emails) == 0
+    error_message = "Not valid email addresses: ${join("; ", local.bad_emails)}."
+  }
+  precondition {
+    condition     = length(local.bad_task_counts) == 0
+    error_message = "gateway.min_tasks must be at least 1 and no more than max_tasks in: ${join(", ", local.bad_task_counts)}."
+  }
+  precondition {
+    condition     = try(local.envs.prod.gateway.min_tasks >= 2, false)
+    error_message = "environments.prod.gateway.min_tasks must be at least 2 (Requirement 3.3)."
+  }
+  precondition {
+    condition     = try(local.envs.prod.database.multi_az == true, false)
+    error_message = "environments.prod.database.multi_az must be true (Requirement 4.1)."
+  }
+  precondition {
+    condition     = length(local.bad_session_ttl) == 0
+    error_message = "gateway.session_ttl_hours must be 1 to 24 in: ${join(", ", local.bad_session_ttl)}."
+  }
+  precondition {
+    condition     = length(local.bad_retention) == 0
+    error_message = "Log retention must be a value CloudWatch Logs accepts (for example 30) for: ${join(", ", local.bad_retention)}."
+  }
+  precondition {
+    condition     = length(local.bad_digests) == 0
+    error_message = "Image digests must be null or sha256:<64 hex characters> for: ${join(", ", local.bad_digests)}."
+  }
+}

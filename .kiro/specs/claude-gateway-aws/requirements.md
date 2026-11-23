@@ -53,6 +53,8 @@ The request asks for four things:
 | Audit logging | Existing multi-region trail `DASOIT-Cloudtrail` is logging all read and write management events. This project creates no trail of its own | AWS CLI |
 | Service quotas (us-east-2) | Fargate On-Demand vCPUs 4,000; VPCs 5; Application Load Balancers 50; RDS instances 40. All far above this project's needs | AWS CLI |
 | Session length | `session.ttl_hours` = 1 hour in both environments | User (November 23, 2026) |
+| Alert recipients | `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments. Individual address chosen over distribution lists | User (November 23, 2026) |
+| Settings file | All non-secret settings live in `config/settings.yaml`, checked by `config/validate.ps1` (Requirement 10.6) | User (November 23, 2026) |
 | Production change control | Operators with `AdministratorAccess` apply from their workstations, after plan review and Development verification. A pipeline with required approvals is deferred (Requirement 8.10) | User (November 23, 2026) |
 | Image scanning | Amazon Inspector is off in this account, and ECR uses basic scanning. This project turns on Inspector for ECR, with continuous scanning of its `claude-gateway*` repositories (Requirement 8.11). A policy simulation found the needed actions allowed | User, AWS CLI (November 23, 2026) |
 | Socket Firewall | ODOT runs Socket Firewall at `sfw.dot.state.oh.us` for language package registries. It doesn't scan container images, operating system packages, prebuilt binaries, or Terraform providers. Required for any future build step that installs language packages (Requirement 8.14) | [ODOT standard](https://devdocs.dot.state.oh.us/standards/socket-package-manager-configuration/), user |
@@ -255,7 +257,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 1. THE gateway and token refresher logs SHALL go to CloudWatch Logs, with retention per Requirement 13.
 2. THE ECS cluster SHALL have Container Insights turned on.
 3. THE deployment SHALL alarm on: no healthy load balancer targets, fewer healthy targets than the minimum, elevated 5xx responses, fewer running tasks than the minimum, token refresh failures, and RDS CPU, free storage, memory, and connection count thresholds.
-4. WHEN an alarm fires, a certificate is renewed, an ECS deployment fails, or RDS reports a failover, failure, or low-storage event THEN a notification SHALL go to that environment's SNS topics. Production SHALL notify critical and warning recipients. Development SHALL notify only the platform team.
+4. WHEN an alarm fires, a certificate is renewed, an ECS deployment fails, or RDS reports a failover, failure, or low-storage event THEN a notification SHALL go to that environment's critical or warning SNS topic. Each topic's email recipients SHALL be set in `config/settings.yaml`. Today every topic in both environments sends to `matthew.rogers@dot.ohio.gov`.
 5. Forwarding gateway telemetry over OTLP is optional and not part of the first release unless requested.
 6. THE load balancer SHALL write access logs to a dedicated S3 bucket with public access blocked and a retention period matching the log retention policy.
 
@@ -266,10 +268,11 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 #### Acceptance Criteria
 
 1. Every AWS resource this spec creates SHALL be defined in Terraform. No state bucket exists yet, so this project SHALL create one in DOT-Web-Internal: versioned, encrypted, public access blocked, TLS-only, and protected from deletion, with S3-native state locking.
-2. Both environments SHALL be built from one shared Terraform module. They SHALL differ only in per-environment variable files, and each SHALL have its own Terraform state file.
+2. Both environments SHALL be built from one shared Terraform module. They SHALL differ only in their sections of `config/settings.yaml` (Requirement 10.6) and, once the code is tagged in Git, in the module version Production pins. Each SHALL have its own Terraform state file.
 3. The Transit Gateway, prefix lists, Resolver rules, and Route 53 Profile belong to DOT Netops. This code SHALL reference them by ID and SHALL NOT modify them. The Connected VPC SHALL be created by this project's network stack (Requirement 14).
 4. WHEN the code is applied with the required inputs THEN it SHALL produce a working environment without manual console steps, except steps that need other teams (Transit Gateway routing, DNS records, GCP federation, IdP registrations) and entering the OIDC client secret.
 5. Destroying an environment SHALL remove only the resources that environment's code created. The RDS instance and load balancer SHALL require an explicit override to delete.
+6. THE project's non-secret settings for every stack and both environments SHALL live in one file, `config/settings.yaml`, which each Terraform stack reads. A value not yet decided SHALL be `null`, and a stack SHALL refuse to apply while a value it needs is `null`. WHEN the file is edited THEN `config/validate.ps1` SHALL be run, and it SHALL fail on secret-like keys and on invalid or inconsistent values, and list the values still pending.
 
 ### Requirement 11: Verification and handoff
 
@@ -316,7 +319,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 | Backup retention | 14 days | 7 days |
 | Log retention (CloudWatch Logs and ALB access logs) | 30 days | 30 days |
 | Enhanced Monitoring (RDS) | On, 60 seconds | Off |
-| Alert recipients | Critical and warning lists | Platform team only |
+| Alert recipients (critical and warning) | `matthew.rogers@dot.ohio.gov` | `matthew.rogers@dot.ohio.gov` |
 | Vertex AI failover upstream | Yes, when a second location is available | No |
 | Users | All developers | Platform team and named testers |
 | Resilience tests (Requirement 11.7) | Required before go-live | Not required |

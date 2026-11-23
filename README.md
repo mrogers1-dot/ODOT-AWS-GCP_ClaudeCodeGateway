@@ -32,6 +32,7 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 | Database | RDS for PostgreSQL 18. Production `db.t4g.small` Multi-AZ, Development `db.t4g.micro` |
 | Model provider | Claude on Vertex AI. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys |
 | Developer sign-in | The state OIDC identity provider. Sessions last 1 hour and renew silently |
+| Alerts | Email to `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments (see [Alerts](#alerts)) |
 | Infrastructure as code | Terraform |
 | Estimated cost | About $275–293 per month for both environments and the shared network (Vertex AI usage is billed in GCP) |
 
@@ -43,6 +44,10 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── CHANGELOG.md                       Dated record of every change and decision
 ├── GCP_SourceEmail_Document.txt       The original request
 ├── .aws/config                        AWS CLI sign-in profile for this project (no credentials)
+├── config/
+│   ├── settings.yaml                  Every non-secret setting, for all stacks and both environments
+│   ├── validate.ps1                   Checks settings.yaml and lists values still pending
+│   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
 │   └── design.md                      Design, decisions D1–D10, costs, risks, verification
@@ -85,6 +90,37 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | DOT Netops | N1: egress public IPs<br>N3: Transit Gateway route table association and propagation, and state firewall changes<br>N5: what "AZ1" and "AZ2" mean<br>N6: Netskope do-not-decrypt exceptions for the gateway hostnames |
 | Project owner | U2: values for the `Owner` and `CostCenter` tags<br>U3 (optional): Amazon Bedrock as a fallback model provider |
 | Requirements review | In progress, one question at a time. The session length question is answered |
+
+## Configuration
+
+All non-secret settings live in one file, [`config/settings.yaml`](config/settings.yaml): the account, network addresses, hostnames, task counts, database sizes, log retention, alert addresses, Google and identity provider IDs, and image digests. Every Terraform stack reads it, so a setting is changed in one place, not in Terraform code.
+
+- **Secrets never go in it.** Passwords, client secrets, and the JWT signing key live only in AWS Secrets Manager.
+- **`null` means not decided yet.** The comment next to it names the open question that decides it (`G` for the GCP team, `N` for DOT Netops, `U` for the project owner). Terraform won't apply a stack while a value it needs is `null`.
+- **`""` means deliberately none**, as in Development's `vertex_failover_region`.
+- **Development first.** Make a change in `environments.dev`, apply and verify it, then make the same change in `environments.prod`.
+
+Check the file after every edit:
+
+```powershell
+.\config\validate.ps1
+```
+
+It fails on anything that looks like a secret and on invalid or inconsistent values, such as overlapping subnets, a malformed email address, or Production below 2 tasks. It also lists every value still `null`. On November 23, 2026 it passed, with 19 values pending. It needs Terraform installed and creates nothing in AWS.
+
+## Alerts
+
+CloudWatch alarms and AWS event notifications send email through SNS topics. Each environment has a critical topic, for service-down conditions, and a warning topic, for degraded conditions and notices. The full list of alarms is in the design's Observability section.
+
+| Environment | Critical | Warning |
+| - | - | - |
+| Production | `matthew.rogers@dot.ohio.gov` | `matthew.rogers@dot.ohio.gov` |
+| Development | `matthew.rogers@dot.ohio.gov` | `matthew.rogers@dot.ohio.gov` |
+
+- When an environment is first deployed, AWS sends each address a "Subscription Confirmation" email. Alerts arrive only after the link in it is clicked.
+- Inspector findings for Critical and High image vulnerabilities go to Production's warning topic.
+- To change recipients, edit `alerts.critical_emails` and `alerts.warning_emails` under each environment in `config/settings.yaml`, run `.\config\validate.ps1`, and apply that environment.
+- All alerts currently go to one person, which was an accepted decision. If that mailbox isn't watched, outage alerts go unseen, so a team distribution list is the planned replacement.
 
 ## Working in this repository
 

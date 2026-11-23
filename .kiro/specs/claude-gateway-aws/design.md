@@ -247,7 +247,7 @@ Environment settings:
 | RDS maintenance window | Sunday 07:00–08:00 UTC | Wednesday 07:00–08:00 UTC (before Production each week) |
 | Enhanced Monitoring | 60 s | Off |
 | Log retention (CloudWatch Logs and ALB access logs) | 30 days | 30 days |
-| Alert recipients | Critical and warning lists | Platform team on both topics |
+| Alert recipients | `matthew.rogers@dot.ohio.gov` on critical and warning | `matthew.rogers@dot.ohio.gov` on critical and warning |
 | Vertex AI upstreams | Primary + failover | Primary only |
 | OIDC client | Existing registration from the GCP build | New registration (GCP question G9) |
 | Google service account | Existing Vertex service account | Separate service account, if the GCP team agrees (G3) |
@@ -362,7 +362,7 @@ No Route 53 hosted zone is created. The gateway doesn't need to resolve its own 
 | Idle timeout | 3600 s | Requirement 3.5, Anthropic example |
 | `drop_invalid_header_fields` | `true` | Rejects malformed headers |
 | Deletion protection | `true` | Requirement 10.5 |
-| Access logs | S3 bucket `claude-gateway-<env>-alb-logs-577881328002`: SSE-S3, public access blocked, TLS-only bucket policy, ELB log delivery allowed, expiry after `var.log_retention_days` | Requirement 9.6. Logs hold client IPs, paths, and status codes, not request bodies or auth headers |
+| Access logs | S3 bucket `claude-gateway-<env>-alb-logs-577881328002`: SSE-S3, public access blocked, TLS-only bucket policy, ELB log delivery allowed, expiry after the environment's `logs.retention_days` (30) | Requirement 9.6. Logs hold client IPs, paths, and status codes, not request bodies or auth headers |
 | Cross-zone load balancing | On (ALB default) | Traffic spreads evenly across all healthy tasks, whichever AZ they're in |
 | Listener | HTTPS 443, `ELBSecurityPolicy-TLS13-1-2-2021-06`, default action forward | Requirement 2.2. No port 80 listener, so no redirects (Requirement 2.4) |
 | Target group | `ip` targets, HTTP 8080, health check `GET /readyz`, matcher `200`, interval 15 s, healthy 2, unhealthy 3 | Requirement 3.4 |
@@ -379,8 +379,8 @@ An ALB streams responses without buffering, so SSE works without extra settings.
 | Setting | Value |
 | - | - |
 | Launch type / platform | Fargate, `LATEST` (1.4.0) |
-| Desired count | `var.gateway_min_count` at creation; afterwards managed by autoscaling (Terraform ignores changes to `desired_count`) |
-| Autoscaling | Application Auto Scaling between `var.gateway_min_count` and `var.gateway_max_count` (prod 2–4, dev 1–2). Target tracking on average CPU 60% and average memory 70%, scale-in cooldown 300 s, scale-out cooldown 60 s |
+| Desired count | `gateway.min_tasks` at creation; afterwards managed by autoscaling (Terraform ignores changes to `desired_count`) |
+| Autoscaling | Application Auto Scaling between `gateway.min_tasks` and `gateway.max_tasks` from the settings file (prod 2–4, dev 1–2). Target tracking on average CPU 60% and average memory 70%, scale-in cooldown 300 s, scale-out cooldown 60 s |
 | AZ placement | Fargate spreads tasks across the service's subnets; `availability_zone_rebalancing = "ENABLED"` moves tasks back after an AZ recovers |
 | Deployment | `minimum_healthy_percent = 100`, `maximum_percent = 200`, circuit breaker with rollback. Capacity never drops below the running count during a deployment |
 | Network | The two app subnets, `claude-gateway-<env>-svc`, `assign_public_ip = false` |
@@ -591,21 +591,21 @@ Google sees requests from the shared services VPC's public IPs (Netops question 
 
 ### Observability
 
-- Log groups `/ecs/claude-gateway-<env>` and the RDS log groups, retention `var.log_retention_days` (30 days in both environments), encrypted with the environment's KMS key.
+- Log groups `/ecs/claude-gateway-<env>` and the RDS log groups, retention from `logs.retention_days` in the settings file (30 days in both environments), encrypted with the environment's KMS key.
 - SNS topics, encrypted with the environment's KMS key, with email subscriptions:
-  - `claude-gateway-<env>-critical` (`var.critical_alert_emails`): service-down conditions.
-  - `claude-gateway-<env>-warning` (`var.warning_alert_emails`): degraded conditions and notices.
-  - In Development, both lists are the platform team.
+  - `claude-gateway-<env>-critical` (`alerts.critical_emails` in [`config/settings.yaml`](#settings-file)): service-down conditions.
+  - `claude-gateway-<env>-warning` (`alerts.warning_emails`): degraded conditions and notices.
+  - Today every list in both environments is one address, `matthew.rogers@dot.ohio.gov` (decided November 23, 2026). AWS emails each new address a confirmation link, and alerts reach it only after the link is clicked. Changing recipients means editing the settings file and applying each environment.
 - Alarms (both environments; thresholds that depend on task counts use the environment's values):
 
 | Alarm | Metric | Threshold | Topic |
 | - | - | - | - |
 | No healthy targets | `AWS/ApplicationELB` `HealthyHostCount` (Minimum) | < 1 for 2 × 1 min | critical |
-| Below minimum healthy | `HealthyHostCount` (Minimum) | < `gateway_min_count` for 5 min | warning |
+| Below minimum healthy | `HealthyHostCount` (Minimum) | < `gateway.min_tasks` for 5 min | warning |
 | ALB 5xx | `HTTPCode_ELB_5XX_Count` (Sum) | ≥ 10 in 5 min | critical |
 | Gateway 5xx | `HTTPCode_Target_5XX_Count` (Sum) | ≥ 20 in 5 min | warning |
-| Tasks below minimum | `ECS/ContainerInsights` `RunningTaskCount` | < `gateway_min_count` for 5 min | warning |
-| At scaling maximum | `RunningTaskCount` | = `gateway_max_count` for 30 min | warning (time to raise the maximum) |
+| Tasks below minimum | `ECS/ContainerInsights` `RunningTaskCount` | < `gateway.min_tasks` for 5 min | warning |
+| At scaling maximum | `RunningTaskCount` | = `gateway.max_tasks` for 30 min | warning (time to raise the maximum) |
 | Upstream request limit reached | Metric filter for `client requests are open` | ≥ 1 in 5 min | warning |
 | Token refresh failing | Metric filter `TOKEN_REFRESH_FAILED` on the `token-refresher` streams | ≥ 2 in 15 min | critical |
 | Google token warning | Metric filter for `Google issued an access token that expires in` | ≥ 1 in 15 min | warning |
@@ -633,7 +633,7 @@ infra/
                                 # aws_iam_outbound_web_identity_federation
     outputs.tf                  # state bucket, repo URLs, outbound_issuer_url
   network/                      # shared; applied once after bootstrap; state key claude-gateway/network.tfstate
-    backend.tf  providers.tf  versions.tf  variables.tf  terraform.tfvars
+    backend.tf  providers.tf  versions.tf  settings.tf      # settings.tf reads config/settings.yaml
     vpc.tf                      # VPC, subnets, route tables, default security group
     tgw.tf                      # Transit Gateway VPC attachment
     endpoints.tf                # S3 gateway endpoint and policy
@@ -647,8 +647,12 @@ infra/
       iam.tf  ecs.tf  autoscaling.tf  monitoring.tf  dashboard.tf
       templates/gateway.yaml.tftpl  templates/gcp-credentials.json.tftpl
   envs/
-    dev/   backend.tf  providers.tf  main.tf  terraform.tfvars   # state key claude-gateway/dev.tfstate
-    prod/  backend.tf  providers.tf  main.tf  terraform.tfvars   # state key claude-gateway/prod.tfstate
+    dev/   backend.tf  providers.tf  main.tf   # state key claude-gateway/dev.tfstate
+    prod/  backend.tf  providers.tf  main.tf   # state key claude-gateway/prod.tfstate
+config/
+  settings.yaml     # every non-secret setting, for all stacks and both environments
+  validate.ps1      # checks settings.yaml and lists values still pending
+  validate/main.tf  # the Terraform checks validate.ps1 runs
 images/
   gateway/          Dockerfile  build.ps1
   token-refresher/  Dockerfile  write-config.sh  refresh-token.sh  healthcheck.sh  build.ps1
@@ -661,10 +665,32 @@ docs/
 - Providers: `hashicorp/aws ~> 6.x` (for `aws_iam_outbound_web_identity_federation` and write-only arguments) and `hashicorp/random ~> 3.7` (ephemeral `random_password`). Terraform ≥ 1.11. The workstation has 1.17.2.
 - Runs from the admin workstation with an SSO profile for `577881328002` / `AdministratorAccess`.
 - Apply order: `bootstrap` → `network` → DOT Netops routing → `envs/dev` → `envs/prod`.
-- Network inputs: `vpc_cidr` (`10.231.230.0/23`), the subnet CIDRs and AZ IDs from [Network](#network), `transit_gateway_id`, `state_prefix_list_id` (`pl-0082be12f935f8c02`), `resolver_rule_ids`, `route53_profile_id`, `flow_log_retention_days` (30).
-- Module inputs: `environment`, `vpc_id`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids` (all from the network stack's outputs), `state_prefix_list_id`, `hostname`, `gateway_image_digest`, `refresher_image_digest`, `gcp_project_id`, `gcp_project_number`, `vertex_region`, `vertex_failover_region`, `wif_pool_id`, `wif_provider_id`, `gcp_service_account_email`, `oidc_issuer`, `oidc_client_id`, `managed_block`, `gateway_min_count`, `gateway_max_count`, `db_instance_class`, `db_multi_az`, `db_backup_retention_days`, `db_maintenance_window`, `db_enhanced_monitoring_interval`, `use_customer_managed_key`, `critical_alert_emails`, `warning_alert_emails`, `log_retention_days` (30).
+- Every setting comes from [`config/settings.yaml`](#settings-file). There are no `.tfvars` files.
+- The gateway module's inputs are the environment name, that environment's section of the settings file, the shared sections it needs (`aws`, `netops`, `gcp`, `oidc`, `project.tags`), and the network stack's outputs (`vpc_id`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`). The module declares typed variables with validation, so a wrong type or a missing value stops `terraform plan` with a clear message. The gateway's `managed` policy block, copied from the GCP build, will be a separate file next to the settings file when Luke shares it (G8).
 - Module outputs: `alb_dns_name`, `acm_validation_records`, `task_role_arn`, `oidc_secret_arn`.
 - Both environments use the module by relative path. Once the code is in a Git repository, Production can pin the module to a release tag so that a module change reaches Production only when its tag is bumped.
+
+### Settings file
+
+`config/settings.yaml` holds every non-secret setting the project uses, in one place (Requirement 10.6):
+
+| Section | Contents | Read by |
+| - | - | - |
+| `project` | Name and the shared tags (`Project`, `Owner`, `CostCenter`, `ManagedBy`) | All stacks |
+| `aws` | Account, region, SSO profile name, state bucket | All stacks |
+| `netops` | Transit Gateway, state network prefix list, Resolver rules, Route 53 Profile (referenced, never changed) | `network`, environments |
+| `network` | VPC CIDR, AZ IDs, subnet CIDRs per tier, flow log retention | `network` |
+| `images` | Pinned Claude Code version and AWS CLI image tag | `build.ps1` scripts |
+| `gcp`, `oidc` | Workload identity pool, pool project number, identity provider issuer | Environments |
+| `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings, log retention, alert addresses, OIDC client ID, Vertex AI project, provider, service account, and regions | That environment's stack only |
+
+How it works:
+
+- Each root stack decodes the file once, for example `local.settings = yamldecode(file("${path.root}/../../../config/settings.yaml"))` in `infra/envs/prod`, and passes only the sections it needs.
+- An environment stack reads only its own section under `environments`, so editing Development's settings can't change Production's plan.
+- `null` means "not decided yet", and the comment next to it names the open question that decides it. A stack refuses to apply while a value it needs is `null`. `""` means "deliberately none", as in Development's `vertex_failover_region`.
+- No secrets go in the file. `config/validate.ps1` fails on any key that looks like one.
+- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that Production keeps at least 2 tasks and a Multi-AZ database; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
 
 ### Terraform state
 
@@ -694,7 +720,7 @@ Every root stack (`bootstrap`, `network`, `envs/dev`, `envs/prod`) sets these th
 | `ManagedBy` | `terraform` | Warns people not to change the resource in the console |
 | `TerraformStack` | `bootstrap`, `network`, `envs/dev`, or `envs/prod` | Says which state file manages the resource |
 
-- `Owner` and `CostCenter` are required variables with validation, so `terraform plan` stops if either is empty.
+- `Owner` and `CostCenter` come from `project.tags` in the settings file. They're `null` until U2 is answered, and `terraform plan` stops while either is `null`.
 - Resources also get a `Name` tag, for example `claude-gateway-prod-alb`.
 - Tags reach places that don't inherit them automatically: the ECS service sets `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true`, so running tasks carry the tags; RDS sets `copy_tags_to_snapshot`.
 - To break costs down by these tags in Cost Explorer, someone with billing access activates `Project`, `Environment`, and `CostCenter` as cost allocation tags. In an AWS Organization this is done in the management account.
@@ -705,23 +731,23 @@ Every change reaches Development first (Requirement 13.4–13.5).
 
 ```mermaid
 flowchart LR
-  B["Build images<br/>build.ps1 → ECR<br/>(digest)"] --> D["Apply to Development<br/>envs/dev tfvars ← digest"]
+  B["Build images<br/>build.ps1 → ECR<br/>(digest)"] --> D["Apply to Development<br/>settings.yaml dev digest ← digest"]
   D --> V["Verify in Development<br/>steps 4–10"]
-  V -- pass --> P["Promote<br/>promote.ps1 adds prod-* tag<br/>envs/prod tfvars ← same digest"]
+  V -- pass --> P["Promote<br/>promote.ps1 checks findings, adds prod-* tag<br/>settings.yaml prod digest ← same digest"]
   P --> A["Apply to Production<br/>reviewed plan"]
   A --> S["Smoke test Production<br/>steps 4–7"]
   V -- fail --> F["Fix and rebuild"]
 ```
 
 1. **Build:** run `build.ps1` for the changed image. It pushes with a build tag and prints the digest.
-2. **Development:** set the digest in `envs/dev/terraform.tfvars`, run `terraform plan`, review, and apply. If the new tasks don't become healthy, the circuit breaker rolls back.
+2. **Development:** set the digest in `environments.dev.gateway` in `config/settings.yaml`, run `config/validate.ps1`, then run `terraform plan` in `infra/envs/dev`, review it, and apply. If the new tasks don't become healthy, the circuit breaker rolls back.
 3. **Verify:** run [verification](#verification) steps 4–10 against Development.
-4. **Promote:** run `promote.ps1` with the tested digest. It first confirms that Inspector has finished scanning the image, then lists its active Critical and High findings (`aws inspector2 list-findings`, filtered by image hash and severity). It stops if any remain, unless each finding ID is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception entry with the reason and an expiry date (Requirement 8.13). Otherwise it adds the `prod-*` tag. Then set the same digest in `envs/prod/terraform.tfvars`.
+4. **Promote:** run `promote.ps1` with the tested digest. It first confirms that Inspector has finished scanning the image, then lists its active Critical and High findings (`aws inspector2 list-findings`, filtered by image hash and severity). It stops if any remain, unless each finding ID is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception entry with the reason and an expiry date (Requirement 8.13). Otherwise it adds the `prod-*` tag. Then set the same digest in `environments.prod.gateway` in `config/settings.yaml` and run `config/validate.ps1`.
 5. **Production:** run `terraform plan` and confirm it changes only the expected items, then apply. Deployments are rolling with no capacity drop.
 6. **Smoke test:** run verification steps 4–7 against Production.
-7. **Rollback:** set the previous digest in `envs/prod/terraform.tfvars` and apply. A failed deployment already rolls back on its own.
+7. **Rollback:** set the previous digest in `environments.prod.gateway` and apply. Git history of `config/settings.yaml` shows every earlier digest. A failed deployment already rolls back on its own.
 
-Configuration-only changes (`terraform.tfvars` or module code) follow steps 2–6 without a build.
+Settings-only changes (in `config/settings.yaml`) and module code changes follow steps 2–6 without a build. A settings change goes into the Development section first, then the same change into the Production section once Development passes.
 
 ## Handoffs to other teams
 
@@ -804,11 +830,11 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 | - | - | - | - |
 | Task crash or OOM | Production: streams on that task drop and developers retry; the other task keeps serving. Development: about 1 min outage | Below-minimum-healthy alarm | ECS replaces the task in about a minute |
 | AZ outage | Production's task in that AZ stops; the ALB routes to the other AZ, where one task serves until ECS starts a second there. RDS fails over if the primary was in that AZ. Development may be down until the AZ returns, if its task or database was there | Below-minimum-healthy alarm, RDS failover event | ECS starts replacements in the healthy AZ and rebalances when the AZ returns |
-| Load spike | Requests queue inside a task at its 256-request limit | Upstream-request-limit and at-maximum alarms | Autoscaling adds tasks up to the maximum. Raise `gateway_max_count` if the at-maximum alarm fires |
+| Load spike | Requests queue inside a task at its 256-request limit | Upstream-request-limit and at-maximum alarms | Autoscaling adds tasks up to the maximum. Raise `gateway.max_tasks` in the settings file if the at-maximum alarm fires |
 | Bad release | Caught in Development before promotion. If it reaches Production, new tasks fail boot (the gateway fails closed on config, Postgres, OIDC) and old tasks keep serving | Development verification; circuit breaker and deployment-failed event | Fix and rebuild; automatic rollback in Production |
 | RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
 | Production database lost or unusable (both Multi-AZ copies, or corruption) | Signed-in developers keep working for the 300-second readiness grace period. After that, every task fails `/readyz`, the ALB has no healthy targets, and the whole service is down until the database is replaced | No-healthy-targets alarm, RDS failure event | Within 1 hour (Requirement 15): restore the latest backup with point-in-time recovery, or let Terraform create a new empty instance. Then restart the tasks so they run migrations and reconnect. Developers whose sign-in was in progress sign in again |
-| Primary Vertex AI region errors or throttles | Production requests fail over to the second upstream | Gateway logs, 5xx alarm if both fail | Automatic, when `vertex_failover_region` is set |
+| Primary Vertex AI region errors or throttles | Production requests fail over to the second upstream | Gateway logs, 5xx alarm if both fail | Automatic, when `gcp.vertex_failover_region` is set |
 | `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour, then inference returns 502 | `TOKEN_REFRESH_FAILED` alarm; the refresher health check marks the task unhealthy after 30 min | Fix the policy or egress. The task restarts on its own |
 | Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
 | Transit Gateway attachment not associated or propagated, or a Netops route change | No traffic in or out: developers can't connect, tasks can't pull images or reach Google | Verification step 1; in operation, no-healthy-targets and deployment-failed alarms | DOT Netops fixes the route tables |
@@ -834,7 +860,7 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
     - Stop one task with `aws ecs stop-task` while a developer streams on the other. Only requests on the stopped task drop, and the service returns to 2 healthy tasks.
     - Run `aws rds reboot-db-instance --force-failover` while a signed-in developer sends requests. Their inference keeps working, and new sign-ins resume after the failover.
     - Raise the minimum to 4, confirm 4 healthy targets across AZs, then return it to 2. No errors occur.
-    - If `vertex_failover_region` is set, point the primary at a region without the models in a test revision and confirm requests succeed through the failover upstream.
+    - If `gcp.vertex_failover_region` is set, point the primary at a region without the models in a test revision and confirm requests succeed through the failover upstream.
 12. **Restore drill (before Production go-live, Requirement 15.5):** time two database replacements against the 1-hour target. Neither touches live Production, and neither crosses between environments (Requirement 13.7):
     - **Backup restore, inside Production's boundary:** restore Production's latest automated backup to a separate instance in the data subnets, with Production's database security group and KMS key. Start a one-off task from Production's task definition, with its roles and security group, not attached to the load balancer, pointed at the restored instance. Confirm it boots, then delete the task and the instance.
     - **New empty database, in Development:** use `terraform apply -replace` on Development's RDS instance. Confirm the gateway creates its schema at boot and a tester can sign in.
@@ -903,5 +929,6 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | Vertex AI models enabled in only one location | Medium | Production works, but without upstream failover. The GCP team enables the models in a second location (G5) |
 | Netskope decrypts developer traffic to the gateway | Medium. Netskope already inspects GitHub traffic from the admin workstation | Request do-not-decrypt exceptions for both hostnames (N6) before Development testing. Verification step 5 (trusted certificate) and step 7 (sign-in) catch it |
+| All alerts go to one person's mailbox | Medium. Accepted on November 23, 2026 | If that person is out, no one sees a Production outage alert. Move to team distribution lists, and add the incident system's inbound address if one exists, by editing `alerts` in the settings file and applying |
 | Frequent Inspector findings on base images block promotion or flood the warning topic | Medium. The AWS CLI base image carries an operating system with regular security updates | Rebuild on the newest pinned base image before each release. Use changelog exceptions with expiry dates for findings without a fix, and review exceptions at each release |
 | Vertex AI quota too low for the developer count | Medium | GCP team checks quotas before go-live (G7). The gateway's `429` handling and failover upstream absorb short bursts |

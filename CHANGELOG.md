@@ -15,6 +15,8 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - Developer sessions last 1 hour (`session.ttl_hours: 1`), with silent refresh.
 - Image security: Amazon Inspector continuously scans the project's ECR repositories, Critical and High findings alert Production's warning topic, and `promote.ps1` refuses images with open Critical or High findings unless the changelog records an exception (Requirements 8.11–8.13). The ODOT Socket Firewall was reviewed. It covers language package registries but not container images, so it applies to any future language-package install (Requirement 8.14), while Inspector covers images.
 - Recovery target: restore Production within 1 hour in us-east-2, with no data-loss target, because the database holds only pending sign-ins and rate-limit counters. A region-wide outage is out of scope (Requirement 15).
+- Alert recipients: every critical and warning topic in both environments sends to `matthew.rogers@dot.ohio.gov`. An individual address was chosen over distribution lists, as an accepted risk.
+- All non-secret settings move to one file, `config/settings.yaml`, which every Terraform stack reads (Requirement 10.6).
 - Production change control stays with operators who have `AdministratorAccess`: they apply from their workstations after plan review and Development verification (Requirement 8.10). A GitHub Actions pipeline with required approvals, and separate deployer permission sets, are deferred.
 
 ### Added
@@ -26,6 +28,9 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - Netops questions N5 (meaning of "AZ1" and "AZ2") and N6 (Netskope do-not-decrypt exceptions for the gateway hostnames).
 - README.md, CHANGELOG.md, and .gitignore, and the first commit for the GitHub repository `mrogers1-dot/ODOT-AWS-GCP_ClaudeCodeGateway`.
 - `.gitignore` rules that keep Kiro's hooks, steering, and settings out of the repository and share only `.kiro/specs/`.
+- `config/settings.yaml`, with every decided value and `null` placeholders naming the open question for each undecided one.
+- `config/validate.ps1` and `config/validate/main.tf`. They check the settings file with Terraform's YAML parser for secret-like keys, invalid or overlapping CIDR blocks, AZ count, hostnames, email addresses, task counts, session length, log retention, and image digests, and list pending values. Tested against the real file (passes, 19 pending) and against five broken copies (all rejected).
+- README sections on configuration and alerts.
 
 ### Changed
 
@@ -35,6 +40,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - The risk that Organization policies block federation is lowered from Medium to Low, based on the policy simulation.
 - The total cost estimate is now about $275–293 per month, including about $40–46 for shared items (the network and Inspector scanning).
 - ECR scan-on-push is replaced by Inspector enhanced scanning, and the release process's promotion step now checks findings first.
+- The design no longer uses `.tfvars` files. Stacks read `config/settings.yaml`, and releases set image digests there.
 
 ### Removed
 

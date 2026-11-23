@@ -1,0 +1,149 @@
+# Project settings for the Claude Code gateway on AWS.
+#
+# Every Terraform stack (bootstrap, network, envs/dev, envs/prod) reads this file. Change
+# settings here, not in Terraform code, then follow the release process in the README:
+# Development first, then Production.
+#
+# Rules:
+#   - No secrets. Passwords, client secrets, and the JWT signing key live only in AWS
+#     Secrets Manager. The check below fails on any key that looks like a secret.
+#   - null means "not decided yet". The comment names the open question that decides it
+#     (G = GCP team, N = DOT Netops, U = project owner; see the requirements document).
+#     A stack refuses to apply while a value it needs is null.
+#   - "" (empty string) means "deliberately none".
+#
+# After every edit, run:  .\config\validate.ps1
+
+project:
+  name: claude-gateway
+  # Applied to every AWS resource. Each stack also adds Environment and TerraformStack.
+  tags:
+    Project: claude-gateway
+    Owner: null             # U2: team or person responsible
+    CostCenter: null        # U2: ODOT cost center code
+    ManagedBy: terraform
+
+aws:
+  account_id: "577881328002"
+  account_name: DOT-Web-Internal
+  region: us-east-2
+  sso_profile: dot-web-internal          # defined in .aws/config
+  state_bucket: claude-gateway-tfstate-577881328002
+
+# Owned by DOT Netops (account 767397785173). Referenced by ID, never changed here.
+netops:
+  transit_gateway_id: tgw-06ff2337c6cc6fb3e
+  state_network_prefix_list_id: pl-0082be12f935f8c02   # 10.0.0.0/8, 192.168.0.0/16
+  resolver_rule_ids:
+    - rslvr-rr-bf8731d3e8a64c6f9         # dot.state.oh.us
+    - rslvr-rr-cb95102f13704e90a         # proxyoit.ohio.gov
+  route53_profile_id: rp-6c18176043df4437
+
+# The VPC this project builds (Requirement 14). Shared by both environments.
+network:
+  vpc_name: claude-gateway
+  vpc_cidr: 10.231.230.0/23              # assigned by DOT Netops
+  availability_zones:                    # AZ IDs, not names (N5 confirms)
+    - id: use2-az1                       # us-east-2a in this account
+      cidr: 10.231.230.0/24
+      subnets:
+        app: 10.231.230.0/25
+        alb: 10.231.230.128/26
+        data: 10.231.230.192/27
+        tgw: 10.231.230.224/28
+    - id: use2-az2                       # us-east-2b in this account
+      cidr: 10.231.231.0/24
+      subnets:
+        app: 10.231.231.0/25
+        alb: 10.231.231.128/26
+        data: 10.231.231.192/27
+        tgw: 10.231.231.224/28
+  flow_log_retention_days: 30
+
+# Container image builds (images/*/build.ps1).
+images:
+  claude_code_version: null              # G8: version pinned in the GCP build (at least 2.1.295)
+  aws_cli_image_tag: null                # pinned public.ecr.aws/aws-cli/aws-cli 2.x tag, chosen at first build
+
+# Settings shared by both environments' Google federation.
+gcp:
+  workload_identity_pool_id: aws-dot-web-internal
+  pool_project_number: null              # G1, G8: number of the GCP project that holds the pool
+
+# The identity provider developers sign in with. Each environment has its own client ID.
+oidc:
+  issuer: null                           # G8
+
+environments:
+  prod:
+    hostname: claude-gateway.internal.dot.state.oh.us
+    gateway:
+      min_tasks: 2
+      max_tasks: 4
+      cpu: 1024                          # 1 vCPU
+      memory_mib: 2048
+      session_ttl_hours: 1
+      # Set at each release. Production only runs digests that passed in Development.
+      gateway_image_digest: null
+      refresher_image_digest: null
+    database:
+      instance_class: db.t4g.small
+      multi_az: true
+      engine_major_version: "18"
+      allocated_storage_gib: 20
+      max_allocated_storage_gib: 100
+      backup_retention_days: 14
+      maintenance_window: "sun:07:00-sun:08:00"   # UTC
+      enhanced_monitoring_seconds: 60
+    logs:
+      retention_days: 30
+    alerts:                              # each address confirms the subscription once
+      critical_emails:
+        - matthew.rogers@dot.ohio.gov
+      warning_emails:
+        - matthew.rogers@dot.ohio.gov
+    oidc:
+      client_id: null                    # G8: the existing registration from the GCP build
+    gcp:
+      vertex_project_id: null            # G8
+      workload_identity_provider_id: claude-gateway-prod
+      service_account_email: null        # G3: the existing Vertex AI service account
+      vertex_region: null                # G4
+      vertex_failover_region: null       # G5, G6. "" if no second location is available
+    use_customer_managed_key: true
+
+  dev:
+    hostname: claude-gateway-dev.internal.dot.state.oh.us
+    gateway:
+      min_tasks: 1
+      max_tasks: 2
+      cpu: 1024
+      memory_mib: 2048
+      session_ttl_hours: 1
+      gateway_image_digest: null
+      refresher_image_digest: null
+    database:
+      instance_class: db.t4g.micro
+      multi_az: false
+      engine_major_version: "18"
+      allocated_storage_gib: 20
+      max_allocated_storage_gib: 100
+      backup_retention_days: 7
+      maintenance_window: "wed:07:00-wed:08:00"   # UTC, before Production's each week
+      enhanced_monitoring_seconds: 0              # off
+    logs:
+      retention_days: 30
+    alerts:
+      critical_emails:
+        - matthew.rogers@dot.ohio.gov
+      warning_emails:
+        - matthew.rogers@dot.ohio.gov
+    oidc:
+      client_id: null                    # G9: a new registration for Development
+    gcp:
+      vertex_project_id: null            # G3, G8: same project as Production unless the GCP team adds one
+      workload_identity_provider_id: claude-gateway-dev
+      service_account_email: null        # G3: a separate Development service account
+      vertex_region: null                # G4
+      vertex_failover_region: ""         # Development has no failover upstream by design
+    use_customer_managed_key: true
