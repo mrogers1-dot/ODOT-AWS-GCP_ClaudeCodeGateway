@@ -99,6 +99,20 @@ locals {
   )
   bad_retention = [for r in local.retention_values : r.name if !try(contains(local.cloudwatch_retention_days, r.days), false)]
 
+  # Requirement 5.14: the Bedrock fallback is on or off per environment, and when it's on
+  # it runs in a US region, so the gateway can use only us.anthropic.* inference profiles.
+  bad_bedrock = [
+    for env, e in local.envs : "${env}: enabled ${try(e.bedrock.enabled, "missing")}, region ${try(e.bedrock.region, "missing")}"
+    if !try(
+      e.bedrock.enabled == false || (e.bedrock.enabled == true && can(regex("^us-(east|west)-[0-9]$", e.bedrock.region))),
+      false
+    )
+  ]
+
+  # Requirement 8.9: the shared tags in the settings file. Each stack adds Environment and
+  # TerraformStack itself.
+  tag_keys = join(",", sort(keys(try(local.s.project.tags, {}))))
+
   # Requirements 5.1 and 5.9: the Vertex AI US multi-region endpoint, never global.
   vertex_primary     = { for env, e in local.envs : env => try(e.gcp.vertex_region, null) }
   bad_vertex_primary = [for env, r in local.vertex_primary : "${env}: ${r}" if r != null && r != "us"]
@@ -215,6 +229,14 @@ output "result" {
   precondition {
     condition     = length(local.defaults_not_allowed) == 0
     error_message = "Not valid default models: ${join("; ", local.defaults_not_allowed)}. Each default model must also be in models.allowed (Requirement 5.10)."
+  }
+  precondition {
+    condition     = local.tag_keys == "ManagedBy,Owner,Project"
+    error_message = "Not valid project.tags keys: ${local.tag_keys}. They must be exactly Project, Owner, and ManagedBy (Requirement 8.9). Each stack adds Environment and TerraformStack."
+  }
+  precondition {
+    condition     = length(local.bad_bedrock) == 0
+    error_message = "Not valid bedrock settings: ${join("; ", local.bad_bedrock)}. Each environment's bedrock.enabled must be true or false, and when it's true, bedrock.region must be a US region such as us-east-2 (Requirement 5.14)."
   }
   precondition {
     condition     = length(local.bad_digests) == 0

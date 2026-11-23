@@ -11,7 +11,7 @@ In each environment, an internal Application Load Balancer (ALB) terminates TLS.
 
 This design follows Anthropic's [AWS worked example](https://code.claude.com/docs/en/claude-apps-gateway-on-aws) and changes five things:
 
-1. The upstream is `provider: vertex` instead of Bedrock.
+1. The primary upstream is `provider: vertex`. Bedrock, the example's only upstream, is an optional fallback after it ([D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off)).
 2. A token-refresher sidecar supplies Google Workload Identity Federation credentials, because Fargate has no EC2 metadata service.
 3. Internet egress goes through the Transit Gateway to the DOT Netops shared services VPC, instead of a NAT gateway in this VPC.
 4. `gateway.yaml` is rendered by Terraform and written into the task at start, instead of being baked into the image.
@@ -27,7 +27,7 @@ This design follows Anthropic's [AWS worked example](https://code.claude.com/doc
 | 2 HTTPS and certificate | [Certificate](#certificate), [Load balancer](#load-balancer) |
 | 3 Container hosting | [ECS service and task](#ecs-service-and-task), [Container images](#container-images) |
 | 4 PostgreSQL | [Database](#database) |
-| 5 Vertex AI access | [D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar), [D6](#d6-production-availability-24-tasks-across-azs-multi-az-rds), [gateway.yaml](#gatewayyaml), [Egress](#egress) |
+| 5 Vertex AI access and Bedrock fallback | [D3](#d3-google-credentials-aws-outbound-identity-federation-and-a-token-refresher-sidecar), [D6](#d6-production-availability-24-tasks-across-azs-multi-az-rds), [D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off), [gateway.yaml](#gatewayyaml), [IAM](#iam), [Egress](#egress) |
 | 6 IdP sign-in | [gateway.yaml](#gatewayyaml), [Egress](#egress), [IdP owners](#idp-owners-docshandoff-idpmd) |
 | 7 Secrets | [Secrets](#secrets) |
 | 8 Least privilege | [IAM](#iam), [Network](#network), [D7](#d7-one-customer-managed-kms-key-per-environment) |
@@ -189,7 +189,7 @@ Inside this account, no single task, AZ, or database host can take Production do
 - **Compute:** at least 2 tasks at all times. The ECS scheduler spreads Fargate tasks across the two app subnets, and AZ rebalancing is turned on, so there's one task in each AZ at the minimum. Autoscaling adds up to 2 more tasks under load. If one task or one AZ fails, the remaining task keeps serving while ECS starts a replacement in the healthy AZ.
 - **Load balancer:** the ALB runs in both load balancer subnets and only routes to healthy targets.
 - **Database:** a Multi-AZ DB instance keeps a synchronous standby in a second AZ. RDS fails over automatically on host, storage, or AZ failure, usually in one to two minutes. The gateway's `store.readiness_grace_seconds: 300` keeps tasks in service during the failover. Developers who are already signed in keep working, because bearer tokens validate locally and session refreshes don't touch the store ([outage behavior](https://code.claude.com/docs/en/claude-apps-gateway-deploy)). New sign-ins wait until the failover finishes.
-- **Upstream:** both environments use the Vertex AI `us` multi-region endpoint, which routes each request to an available US region, so losing one Google region needs no failover upstream. There's no second location to fail over to inside the US: Claude 4.7 and later are served only at `us`, `eu`, and `global`, and `global` isn't used (Requirement 5.9). If the `us` endpoint itself fails or runs out of quota, inference fails until it recovers; Amazon Bedrock as a fallback is open question U3. Developers can use only Claude 4.7 and later (Requirement 5.8), so `us` serves every model and there's one upstream.
+- **Upstream:** both environments use the Vertex AI `us` multi-region endpoint, which routes each request to an available US region, so losing one Google region needs no failover upstream. There's no second Vertex AI location to fail over to inside the US: Claude 4.7 and later are served only at `us`, `eu`, and `global`, and `global` isn't used (Requirement 5.9). Developers can use only Claude 4.7 and later (Requirement 5.8), so `us` serves every model. If the `us` endpoint itself fails, runs out of quota, or rejects the Google credential, requests move to Amazon Bedrock in this account ([D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off)) while it's enabled.
 
 The **Multi-AZ DB cluster** (two readable standbys, failover in about 35 seconds) was not chosen. It needs at least an `m`- or `r`-class instance at about $250+/month per node, and its faster failover adds little here because the gateway already rides through a normal Multi-AZ failover.
 
@@ -252,6 +252,7 @@ Environment settings:
 | Alert recipients | `matthew.rogers@dot.ohio.gov` on critical and warning | `matthew.rogers@dot.ohio.gov` on critical and warning |
 | Vertex AI upstream | `us` only (Requirement 5.1) | Same as Production |
 | Models | Claude 4.7 and later only, from `models` in the settings file (Requirement 5.8) | Same as Production, so testers get the same models |
+| Bedrock fallback ([D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off)) | On (`bedrock.enabled`) | On, so failover is tested here first |
 | OIDC client | Existing registration from the GCP build | New registration (GCP question G9) |
 | Google service account | Existing Vertex service account | Separate service account, if the GCP team agrees (G3) |
 
@@ -270,6 +271,18 @@ The account had no VPC, and you chose option 1: this project builds one rather t
 - **Separate Terraform stack** (`infra/network`), applied once after bootstrap. Netops must associate and propagate the attachment before either environment can work, and keeping the network in its own state file means an environment apply can never change routing.
 
 The alternative, subnets shared from a Netops VPC, would avoid the $36.50/month attachment charge and the Netops routing work. It was not chosen because the gateway would share a VPC, route tables, and default security posture with Netops workloads, and changes to that VPC would depend on Netops.
+
+### D11. Amazon Bedrock as a fallback that a setting turns off
+
+Each environment lists a second upstream, Amazon Bedrock in this account, after Vertex AI (Requirement 5.14). The gateway moves a request to it when Vertex AI answers `5xx`, `429`, `401`, `403`, `404`, or times out. This covers what Google's `us` routing can't: the whole endpoint failing, quota running out, or the Google credential breaking.
+
+- **Turned off by a setting:** `bedrock.enabled` in each environment's section of the settings file. It's `true` in both today. Setting it to `false` and applying removes the upstream and the task role's Bedrock permissions (Requirement 5.15). If Luke doesn't want the fallback, that's the only change.
+- **US only:** `bedrock.region` is `us-east-2`, and the gateway's built-in model IDs for a US Bedrock region are the `us.anthropic.*` cross-region inference profiles, which run only in US regions. `global.anthropic.*` profiles aren't used, matching Requirement 5.9. Every Claude 4.7+ model has a `us.anthropic.*` profile in us-east-2.
+- **No new credential:** the gateway signs Bedrock requests with the task role, through `auth: {}` and the ECS credential endpoint. That's simpler than the Google federation, and nothing needs rotating.
+- **Model access:** access for Opus 4.8, Sonnet 5.5, and Haiku 5.5 already shows `AUTHORIZED`. Before an environment first enables the fallback, an operator invokes each model in `models.allowed` once from the admin workstation. That completes any Marketplace subscription, so the task role needs no `aws-marketplace` permissions.
+- **Visible when used:** a warning alarm fires on the first request Bedrock serves (Requirement 9.11). The gateway also fails over on Vertex `429`, `401`, and `403`, so a quota shortfall or broken federation could otherwise move all traffic to Bedrock unnoticed.
+- **Billing and terms:** Bedrock usage is billed to DOT-Web-Internal under AWS's terms, not the Google agreement. It costs nothing while Vertex AI works.
+- **Logging:** Bedrock model invocation logging is off in this account, and must stay off, because it would store prompt and response content (Requirement 9.12).
 
 ## Components
 
@@ -396,8 +409,14 @@ An ALB streams responses without buffering, so SSE works without extra settings.
 | Container | Image | Essential | Starts after | Mounts | Purpose |
 | - | - | - | - | - | - |
 | `config-init` | token-refresher image, command `write-config` | No | None | `run-config` (rw), `run-gcp` (rw) | Writes `/run/gateway/gateway.yaml` from `GATEWAY_YAML` and `/run/gcp/credentials.json` from `GCP_CREDENTIALS_JSON`, then exits 0 |
-| `token-refresher` | token-refresher image, command `refresh` | Yes | `config-init` SUCCESS | `run-gcp` (rw) | Writes a fresh JWT to `/run/gcp/token` every 15 min. Its health check fails if the token is missing or older than 30 min |
-| `gateway` | gateway image | Yes | `config-init` SUCCESS, `token-refresher` HEALTHY | `run-config` (ro), `run-gcp` (ro), `tmp` (rw) | Runs `claude gateway --config /run/gateway/gateway.yaml` on port 8080 |
+| `token-refresher` | token-refresher image, command `refresh` | Yes while the Bedrock fallback is off; No while it's on | `config-init` SUCCESS | `run-gcp` (rw) | Writes a fresh JWT to `/run/gcp/token` every 15 min. Its health check fails if the token is missing or older than 30 min. While the fallback is on, a container restart policy restarts it if it exits |
+| `gateway` | gateway image | Yes | `config-init` SUCCESS, then `token-refresher` HEALTHY while the fallback is off, or `token-refresher` START while it's on | `run-config` (ro), `run-gcp` (ro), `tmp` (rw) | Runs `claude gateway --config /run/gateway/gateway.yaml` on port 8080 |
+
+How the token refresher affects the task depends on the Bedrock fallback (Requirements 5.7 and 5.16):
+
+- **Fallback off:** the refresher is essential, and the gateway waits for it to report healthy. A refresher that can't get tokens for 30 minutes stops the task, and ECS replaces it. That fixes a hung refresher. It can't fix a policy or STS problem, but without the fallback nothing could serve requests anyway.
+- **Fallback on:** the refresher is non-essential, and the gateway waits only for it to start. If AWS stops issuing tokens, the critical "Token refresh failing" alarm fires, the current Google token runs out within about an hour, Vertex AI answers `401`, and the gateway sends requests to Bedrock. Tasks keep serving, and new tasks still start. ECS doesn't restart a non-essential container on its own, so a restart policy (`restartPolicy: { enabled: true, ignoredExitCodes: [0], restartAttemptPeriod: 60 }`) restarts the refresher if it exits. `refresh-token.sh` runs each STS call under a 60-second timeout, so a hung call exits instead of stalling.
+- **Starting order with the fallback on:** the refresher writes its first token as soon as it starts. The ALB sends a new task no requests until the gateway passes two health checks, which takes longer, so a normal deployment shouldn't touch Bedrock. Verification step 7 checks this.
 
 Gateway container settings:
 
@@ -481,13 +500,19 @@ upstreams:
     region: ${vertex_region}          # us: the US multi-region endpoint (Requirements 5.1, 5.9)
     project_id: ${gcp_project_id}
     auth: {}                          # ADC → GOOGLE_APPLICATION_CREDENTIALS (external_account)
+%{ if bedrock.enabled ~}
+  - name: bedrock-fallback            # D11, Requirement 5.14: tried only when vertex-us fails
+    provider: bedrock
+    region: ${bedrock.region}         # us-east-2; built-in IDs map to us.anthropic.* profiles
+    auth: {}                          # the task role, through the ECS credential endpoint
+%{ endif ~}
 
 # Requirements 5.8 and 5.10: only Claude 4.7 and later, which the us endpoint serves.
 # Any other model gets 400 "not in the operator's model allowlist".
 auto_include_builtin_models: false
 models:
 %{ for id in models.allowed ~}
-  - id: ${id}                         # built-in IDs, so vertex-us gets the provider's default ID. If boot
+  - id: ${id}                         # built-in IDs, so each upstream gets its provider's default ID. If boot
                                       # rejects an entry without upstream_model, map vertex-us to the same ID
 %{ endfor ~}
 
@@ -585,6 +610,28 @@ All three use the environment's KMS key and a 7-day recovery window. Each enviro
 }
 ```
 
+**Task role, Bedrock fallback:** added only while the environment's `bedrock.enabled` is `true` (Requirements 5.14 and 5.15):
+
+```json
+[
+  {
+    "Effect": "Allow",
+    "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+    "Resource": [
+      "arn:aws:bedrock:us-east-2:577881328002:inference-profile/us.anthropic.*",
+      "arn:aws:bedrock:us-*::foundation-model/anthropic.*"
+    ]
+  },
+  {
+    "Effect": "Allow",
+    "Action": "bedrock:CountTokens",
+    "Resource": "arn:aws:bedrock:us-*::foundation-model/anthropic.*"
+  }
+]
+```
+
+The foundation-model ARNs are limited to US regions, the ones a `us.anthropic.*` profile routes to. The gateway uses the free `CountTokens` call to count the input of a request the client abandoned. Without it, the gateway sends a one-token request instead.
+
 **Account setting (shared):** outbound federation was turned on with the AWS CLI on November 23, 2026, so the GCP team could have the issuer URL early. The bootstrap stack adopts it rather than creating it:
 
 ```hcl
@@ -614,6 +661,7 @@ Destinations the tasks reach from the app subnets, the same for both environment
 | `sts.googleapis.com` | 443 | gateway | About hourly (token exchange) |
 | `iamcredentials.googleapis.com` | 443 | gateway | About hourly (service account impersonation) |
 | `aiplatform.us.rep.googleapis.com` (the `us` endpoint) | 443 | gateway | Every inference request |
+| `bedrock-runtime.us-east-2.amazonaws.com` | 443 | gateway | Only while Vertex AI fails, if the Bedrock fallback is on |
 | IdP discovery, JWKS, token, and userinfo hosts (from `oidc.issuer`) | 443 | gateway | Boot and each sign-in or refresh |
 | `api.ecr.us-east-2.amazonaws.com`, `577881328002.dkr.ecr.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start |
 | `prod-us-east-2-starport-layer-bucket.s3.us-east-2.amazonaws.com` | 443 | Fargate agent | Task start, through the S3 gateway endpoint (stays inside AWS) |
@@ -642,6 +690,7 @@ Google sees requests from the shared services VPC's public IPs, which verificati
 | Upstream request limit reached | Metric filter for `client requests are open` | ≥ 1 in 5 min | warning |
 | Token refresh failing | Metric filter `TOKEN_REFRESH_FAILED` on the `token-refresher` streams | ≥ 2 in 15 min | critical |
 | Google token warning | Metric filter for `Google issued an access token that expires in` | ≥ 1 in 15 min | warning |
+| Bedrock fallback used (only while it's enabled, Requirement 9.11) | Metric filter for requests the gateway's log attributes to upstream `bedrock-fallback`. The exact pattern is taken from the Development failover test | ≥ 1 in 5 min, missing data treated as not breaching | warning (Vertex AI is failing, and spend is on the AWS bill). The alarm also notifies the warning topic when it returns to OK, which means Vertex AI is serving again |
 | RDS CPU | `CPUUtilization` | > 80% for 15 min | warning |
 | RDS storage | `FreeStorageSpace` | < 5 GiB | warning |
 | RDS connections | `DatabaseConnections` | > 60% of the instance's `max_connections` | warning |
@@ -715,13 +764,13 @@ docs/
 
 | Section | Contents | Read by |
 | - | - | - |
-| `project` | Name and the shared tags (`Project`, `Owner`, `CostCenter`, `ManagedBy`) | All stacks |
+| `project` | Name and the shared tags (`Project`, `Owner`, `ManagedBy`) | All stacks |
 | `aws` | Account, region, SSO profile name, state bucket | All stacks |
 | `netops` | Transit Gateway, state network prefix list, Resolver rules, Route 53 Profile (referenced, never changed) | `network`, environments |
 | `network` | VPC CIDR, AZ IDs, subnet CIDRs per tier, flow log retention | `network` |
 | `images` | Pinned Claude Code version and AWS CLI image tag | `build.ps1` scripts |
 | `gcp`, `oidc` | Workload identity pool, pool project number, identity provider issuer | Environments |
-| `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings, log retention, alert addresses, OIDC client ID, Vertex AI project, provider, service account, and region, and the allowed and default models | That environment's stack only |
+| `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings, log retention, alert addresses, OIDC client ID, Vertex AI project, provider, service account, and region, the allowed and default models, and the Bedrock fallback switch and region | That environment's stack only |
 
 How it works:
 
@@ -729,7 +778,7 @@ How it works:
 - An environment stack reads only its own section under `environments`, so editing Development's settings can't change Production's plan.
 - `null` means "not decided yet", and the comment next to it names the open question that decides it. A stack refuses to apply while a value it needs is `null`. `""` means "deliberately none".
 - No secrets go in the file. `config/validate.ps1` fails on any key that looks like one.
-- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that Production keeps at least 2 tasks and a Multi-AZ database; that `vertex_region` is `us`, never `global`; that every model in `models` is Claude 4.7 or later, in a recognized ID form, and that each default model is in `models.allowed`; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
+- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that Production keeps at least 2 tasks and a Multi-AZ database; that `vertex_region` is `us`, never `global`; that every model in `models` is Claude 4.7 or later, in a recognized ID form, and that each default model is in `models.allowed`; that `bedrock.enabled` is `true` or `false`, with a US `bedrock.region` when it's `true`; that `project.tags` has exactly `Project`, `Owner`, and `ManagedBy`; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
 
 ### Terraform state
 
@@ -754,15 +803,14 @@ Every root stack (`bootstrap`, `network`, `envs/dev`, `envs/prod`) sets these th
 | - | - | - |
 | `Project` | `claude-gateway` | Groups all of this project's resources in the console and in cost reports |
 | `Environment` | `prod`, `dev`, or `shared` (bootstrap and network resources) | Separates the environments in reports and searches |
-| `Owner` | Team distribution list (user question U2) | Who to contact about a resource |
-| `CostCenter` | ODOT cost center code (U2) | Chargeback |
+| `Owner` | `odot-platform-team`, the value this account's other resources use | Who to contact about a resource |
 | `ManagedBy` | `terraform` | Warns people not to change the resource in the console |
 | `TerraformStack` | `bootstrap`, `network`, `envs/dev`, or `envs/prod` | Says which state file manages the resource |
 
-- `Owner` and `CostCenter` come from `project.tags` in the settings file. They're `null` until U2 is answered, and `terraform plan` stops while either is `null`.
+- `Project`, `Owner`, and `ManagedBy` come from `project.tags` in the settings file, and `config/validate.ps1` rejects any other set of keys there. There's no `CostCenter` tag: no one bills AWS costs back, and `Project` already separates this project's costs.
 - Resources also get a `Name` tag, for example `claude-gateway-prod-alb`.
 - Tags reach places that don't inherit them automatically: the ECS service sets `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true`, so running tasks carry the tags; RDS sets `copy_tags_to_snapshot`.
-- To break costs down by these tags in Cost Explorer, someone with billing access activates `Project`, `Environment`, and `CostCenter` as cost allocation tags. In an AWS Organization this is done in the management account.
+- To break costs down by these tags in Cost Explorer, someone with billing access activates `Project` and `Environment` as cost allocation tags. In an AWS Organization this is done in the management account.
 
 ## Release process
 
@@ -874,8 +922,9 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 | RDS Multi-AZ failover or maintenance (Production) | About 1–2 min. `/readyz` keeps passing for up to 300 s, signed-in developers keep working, new sign-ins fail meanwhile | RDS failover event | Automatic |
 | Production database lost or unusable (both Multi-AZ copies, or corruption) | Signed-in developers keep working for the 300-second readiness grace period. After that, every task fails `/readyz`, the ALB has no healthy targets, and the whole service is down until the database is replaced | No-healthy-targets alarm, RDS failure event | Within 1 hour (Requirement 15): restore the latest backup with point-in-time recovery, or let Terraform create a new empty instance. Then restart the tasks so they run migrations and reconnect. Developers whose sign-in was in progress sign in again |
 | One Google region serving the `us` endpoint fails | Google routes `us` requests to another US region | None needed | Automatic, inside Google |
-| The whole `us` endpoint errors, or a model family's quota runs out | Inference for the affected models returns `5xx` or `429` in both environments. There's no failover upstream (Requirement 5.9 rules out `global`) | Gateway 5xx alarm, gateway logs | Wait for Google, or ask the GCP team for more quota (G7). Amazon Bedrock as a fallback is open question U3 |
-| `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour, then inference returns 502 | `TOKEN_REFRESH_FAILED` alarm; the refresher health check marks the task unhealthy after 30 min | Fix the policy or egress. The task restarts on its own |
+| The whole `us` endpoint errors, a model family's quota runs out, or Google rejects the credential | With the Bedrock fallback on: requests continue through Bedrock, and spend moves to the AWS bill. With it off: inference returns `5xx`, `429`, or `401`/`403` | Bedrock fallback alarm (warning); gateway 5xx alarm if Bedrock also fails | Find the Vertex AI cause in the gateway log: wait for Google, ask the GCP team for more quota (G7), or fix the federation binding. Traffic returns to Vertex AI on its own once it recovers |
+| Bedrock also fails, or throttles | Inference returns the last error, as with no fallback | Gateway 5xx alarm | Same as above. Bedrock quotas are per account and region; request an increase in Service Quotas if it throttles during a long Vertex AI outage |
+| `GetWebIdentityToken` denied (SCP, policy) or STS unreachable | Current Google token keeps working up to about 1 hour. Then, with the Bedrock fallback on, requests move to Bedrock and tasks keep serving. With it off, inference returns 502, and the refresher health check stops the task after 30 min | `TOKEN_REFRESH_FAILED` alarm (critical); Bedrock fallback alarm (warning) | Fix the policy or egress. The task restarts on its own |
 | Google rejects the token (pool, condition, or binding changed) | Inference returns 502/401 from the upstream | Gateway 5xx alarm, gateway logs | GCP team fixes the binding |
 | Transit Gateway attachment not associated or propagated, or a Netops route change | No traffic in or out: developers can't connect, tasks can't pull images or reach Google | Verification step 1; in operation, no-healthy-targets and deployment-failed alarms | DOT Netops fixes the route tables |
 | Shared services VPC egress outage, or filtering added later | Running tasks keep serving signed-in developers until their Google token expires (up to about 1 hour), then inference fails. New tasks can't start, because ECR, Secrets Manager, and CloudWatch Logs are unreachable | Token refresh and 5xx alarms, deployment-failed event | DOT Netops restores egress. Interface endpoints ([D4](#d4-egress-through-the-transit-gateway-to-the-shared-services-vpc)) would let tasks start during such an outage |
@@ -894,6 +943,9 @@ These map to Requirement 11. Step 1 runs once, after Netops routing; step 2 runs
 6. **Store:** `curl -X POST https://<hostname>/oauth/device_authorization` returns a `user_code` and `verification_uri`.
 7. **End to end:** a developer runs `/login`, signs in, and gets a model response. CloudWatch shows the request, and GCP shows Vertex AI usage from the environment's service account.
    - **Models (Requirement 11.9):** in a new session, without picking a model, the first request succeeds, and the session title appears, which shows a background task succeeded. `/model` lists only the `models.allowed` entries, and a request on each default model succeeds. A direct request with `"model": "claude-haiku-4-5"` returns `400` naming the operator's model allowlist, and the gateway log shows no `404` from `vertex-us`. The tester's `GET /managed/settings` response includes `enforceAvailableModels: true`, the three `ANTHROPIC_DEFAULT_*_MODEL` values, and the five `OTEL_LOG_*` values from the catch-all (Requirement 5.12).
+   - **Bedrock fallback (Development, Requirement 11.10):** deploy a test revision whose `vertex-us` upstream names a GCP project the service account can't use, so Vertex AI answers `403`. Requests still succeed, the gateway log names `bedrock-fallback`, and the "Bedrock fallback used" warning arrives. Then redeploy the normal revision and confirm requests return to `vertex-us`. Also confirm that this normal deployment raised no "Bedrock fallback used" alarm.
+   - **Token failure with the fallback on (Development, Requirement 5.16):** attach a temporary inline policy to `claude-gateway-dev-task` that denies `sts:GetWebIdentityToken`. The "Token refresh failing" alarm fires, tasks stay running and healthy behind the ALB, and once the Google token expires (up to about an hour), requests continue through Bedrock. Remove the policy, and the refresher recovers on its next cycle.
+   - **Bedrock invocation logging (Requirement 9.12):** `aws bedrock get-model-invocation-logging-configuration --region us-east-2` returns no configuration.
    - **No content in logs (Requirement 9.10):** the developer sends a prompt containing a unique marker, for example `marker-<random 16 characters>`. A CloudWatch Logs Insights search for the marker across the environment's ECS, RDS, and flow log groups returns nothing, and neither does a search of that day's ALB access logs in S3. The task definition's `GATEWAY_YAML` value, which `terraform plan` and the ECS console both show, sets the five `OTEL_LOG_*` variables to `"0"` in every managed settings policy.
 8. **Long stream:** a prompt that causes extended thinking with more than 60 s between output tokens completes without a dropped-stream error.
 9. **Access control:** a request from outside the state prefix list is refused (security group), and an inbound check from the internet fails. A Development task can't connect to Production's database endpoint on 5432.
@@ -925,6 +977,7 @@ us-east-2 on-demand prices from the AWS Price List (read in November 2026), at 7
 | CloudWatch Logs, Container Insights, alarms, dashboard (and Enhanced Monitoring in Production) | usage-based | ~$10–15 | ~$5–8 |
 | S3 ALB access logs, Transit Gateway data processing ($0.02/GB) | usage-based | ~$1–2 | ~$1 |
 | ACM public certificate, Database Insights Standard | free | $0 | $0 |
+| Bedrock fallback ([D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off)) | Per token, at Bedrock's rates, only while Vertex AI fails | $0 normally | $0 normally |
 | **Total per environment** | | **≈ $158–166** | **≈ $76–81** |
 
 Shared by both environments:
@@ -970,7 +1023,9 @@ Egress costs in the shared services VPC (NAT processing, internet data transfer)
 | A mistake in one environment's policies exposes the other (shared account and VPC) | Low | Per-environment security groups, IAM policies, and KMS keys; verification step 9 tests database isolation. Both environments stay in one account by decision, so these layers are the boundary |
 | Transit Gateway, central egress, IdP, or Google outage | Outside this account | Covered by their owners' availability. The runbook lists contacts, and alarms show which dependency failed |
 | The gateway rejects `region: us` | Low. Claude Code itself accepts `us` and uses `aiplatform.us.rep.googleapis.com`, and the gateway is the same program, but the gateway docs show only `global` and single regions | The federation spike (verification step 3) runs `claude gateway` against `us` first. If it fails, set the upstream's `base_url` to `https://aiplatform.us.rep.googleapis.com` and test again |
-| No upstream failover outside Google's `us` routing | Medium. A consequence of keeping processing in the US (Requirement 5.9) | Google's multi-region routing covers one region failing. A whole-endpoint outage or exhausted quota stops inference until it recovers. Amazon Bedrock in this account is the candidate fallback (U3) |
+| A whole Vertex AI `us` outage, or exhausted quota | Low to medium | Google's multi-region routing covers one region failing. The Bedrock fallback ([D11](#d11-amazon-bedrock-as-a-fallback-that-a-setting-turns-off)) covers the rest while it's enabled. With it turned off, inference stops until Vertex AI recovers |
+| The Bedrock fallback quietly carries traffic for a long time | Medium. The gateway also fails over on Vertex `429` and `401`/`403`, so a quota shortfall or a broken federation binding sends every request to Bedrock | The Bedrock fallback alarm warns on the first request Bedrock serves. Spend moves to the AWS bill under AWS's terms instead of Google's, so the cause should be fixed rather than left in place |
+| Someone turns on Bedrock model invocation logging for the account | Low. It's off today, but it's an account-wide setting another project could turn on | It would store developers' prompts and responses (Requirement 9.12). Verification checks it before go-live, and the runbook's release checklist checks it again |
 | Netskope decrypts developer traffic to the gateway | Low. It re-signs internet HTTPS such as GitHub, but left the internal Netops ALB's certificate alone when tested on November 23, 2026 | Verification step 5 (trusted certificate) and step 7 (sign-in) confirm it from a developer laptop. If Netskope does decrypt, request a do-not-decrypt exception for both hostnames |
 | Production sign-in is open to more people than intended | Unknown until G8. Production copies the GCP build's access rule (Requirement 6.9) | Record who the rule allows before go-live. If it admits everyone in the email domain, assigning the Production registration to one IdP group in the IdP narrows it without a code change |
 | One developer or a runaway agent runs up Vertex AI cost | Medium. Accepted on November 23, 2026 (Requirement 12.4) | No limit stops it. It shows up on the monthly GCP bill, which carries all usage under the one shared credential. The gateway's per-developer spend limits can be turned on later: add an `admin` block and an admin key in Secrets Manager, and revisit Requirement 15.2, because spend counters would live in the database |

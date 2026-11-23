@@ -4,7 +4,7 @@
 
 The team (Luke and colleagues) built a Claude Code gateway in GCP but cannot open it to developers because the State of Ohio network (OIT) has no private connectivity to Google Cloud. Claude Code only connects to a gateway whose hostname resolves to private IP addresses, so the gateway must run somewhere the state network can already reach privately.
 
-This spec covers hosting the gateway in the ODOT AWS account **DOT-Web-Internal**. The account has no VPC yet, so this project creates one in the address block DOT Netops assigned and attaches it to the DOT Netops Transit Gateway, which connects it to the state network and to the internet. The gateway keeps using Google Cloud Vertex AI ("Google Cloud's Agent Platform" in current Anthropic docs) as its model provider, reached over outbound HTTPS.
+This spec covers hosting the gateway in the ODOT AWS account **DOT-Web-Internal**. The account has no VPC yet, so this project creates one in the address block DOT Netops assigned and attaches it to the DOT Netops Transit Gateway, which connects it to the state network and to the internet. The gateway keeps using Google Cloud Vertex AI ("Google Cloud's Agent Platform" in current Anthropic docs) as its model provider, reached over outbound HTTPS. Amazon Bedrock in this same account is a fallback for when Vertex AI fails, and a setting turns it off.
 
 The service is built as two environments from the same code: **Production**, which all developers use, and **Development**, where gateway upgrades and configuration changes are tested first.
 
@@ -53,8 +53,11 @@ The request asks for four things:
 | Route 53 Profile | `rp-6c18176043df4437` "netops-dns": five private hosted zones owned by Netops (their names aren't visible from this account). Not associated with a VPC in this account | AWS CLI |
 | Outbound identity federation | On since November 23, 2026, when the user turned it on with the AWS CLI (`JwtVendingEnabled: true`). This project's first change in AWS. The account's issuer is `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws`. Its discovery document and key set are public, and offer RS256 (key `RSA_0`) and ES384 signing. The bootstrap stack adopts the setting with an `import` block. The account has no IAM OIDC providers and no roles, secrets, or buckets from the GCP build | User, AWS CLI, web check (November 23, 2026) |
 | Vertex AI endpoints for Claude | Claude models from version 4.7 on (Opus 4.7, 4.8, 5, and 5.5; Sonnet 5 and 5.5; Haiku 5.5; Fable 5, 5.1, and 5.2) are served only at the `us` and `eu` multi-region endpoints and the `global` endpoint, not in single regions. Older models (Sonnet 4.5 and 4.6, Opus 4.5 and 4.6, Haiku 4.5) are served at `us-east5`, `europe-west1`, `asia-southeast1`, and `global`, so `us-east5` is their only US region. The `us` endpoint, `aiplatform.us.rep.googleapis.com`, routes each request to an available US region. This answers G5: no second US location needs enabling | [Google model cards](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude), [endpoint types](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/use-partner-models.md.txt) (November 23, 2026) |
-| Models offered | Only Claude 4.7 and later, in both environments, so the `us` endpoint serves every request and there's no second upstream. Any older model in the GCP build's configuration is replaced with the newest enabled model of its family (Requirements 5.8, 5.10, 5.11) | User (November 23, 2026) |
+| Models offered | Only Claude 4.7 and later, in both environments, so the `us` endpoint serves every request and no second Vertex AI upstream is needed. Any older model in the GCP build's configuration is replaced with the newest enabled model of its family (Requirements 5.8, 5.10, 5.11) | User (November 23, 2026) |
 | Model allowlist enforcement | With `auto_include_builtin_models: false`, the gateway refuses any model outside its `models:` list with `400`. A policy's `availableModels` is also checked at `/v1/messages`. Sessions start on Claude Code's default Opus model unless `enforceAvailableModels: true` is set and the default is in the list | [Gateway configuration](https://code.claude.com/docs/en/claude-apps-gateway-config) (November 23, 2026) |
+| Amazon Bedrock fallback | Wanted in both environments, with a setting to turn it off if Luke doesn't want it (answers U3; Requirements 5.14, 5.15) | User (November 23, 2026) |
+| Amazon Bedrock in this account | US cross-region inference profiles exist in us-east-2 for every Claude 4.7+ model (Opus 4.7, 4.8, 5, and 5.5; Sonnet 5 and 5.5; Haiku 5.5; Fable 5, 5.1, and 5.2). For Opus 4.8, Sonnet 5.5, and Haiku 5.5, model access is `AUTHORIZED` and available in the region. Model invocation logging is off. A policy simulation found `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`, `bedrock:CountTokens`, and `aws-marketplace:Subscribe` allowed by IAM and SCPs | AWS CLI (November 23, 2026) |
+| Existing tags | Other resources in this account (the `ODOTWebHosting` project) use `Project`, `Environment`, `Owner`, `Application`, and `Name`, with `Owner: odot-platform-team`. No resource carries a `CostCenter` tag, and the Organization has no tag policy | AWS CLI (November 23, 2026) |
 | Data residency | Requests to US regions and to the `us` multi-region endpoint are processed in the US. Requests to `global` can be processed in any region the model supports, including Europe and Asia. Both environments use `us` and never `global` (Requirements 5.1 and 5.9), which answers G6 without a data-residency ruling | Google docs, user (November 23, 2026) |
 | Vertex AI default quotas | Published defaults on the `us` endpoint, per model family: Opus 1,000 requests, 10 million input tokens, and 1 million output tokens per minute; Sonnet 1,250, 12.5 million, and 1.25 million; Haiku 1,500, 15 million, and 1.5 million. Input quota counts only uncached and cache-write tokens. Models from late May 2026 on share one quota per family (`anthropic-claude-opus`, `-sonnet`, `-haiku`). Google notes a project's quota can be lower than the default, so G7 asks for the project's actual values | [Claude quotas](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/quotas.md.txt) (November 23, 2026) |
 | Federation org policy | If `constraints/iam.workloadIdentityPoolProviders` is set, it must list this account's outbound issuer URL exactly. The `https://sts.amazonaws.com` value Google shows for AWS covers only Google's AWS provider type, and this design uses an OIDC provider. The constraint is checked only when a provider is created or updated. G2 asks whether it's set | [Google docs](https://docs.cloud.google.com/iam/docs/manage-workload-identity-pools-providers) (November 23, 2026) |
@@ -78,7 +81,7 @@ The request asks for four things:
 | DNS | The user can create CNAME and A records for the gateway hostnames | User |
 | Certificate | ACM public certificates for the exact hostnames. The user can publish the ACM validation CNAMEs in public DNS. (A `*.dot.state.oh.us` wildcard exists but doesn't cover these hostnames) | User |
 | Log retention | 30 days | User |
-| Tags | The design's recommended tag set | User (deferred to recommendation) |
+| Tags | `Project`, `Environment`, `Owner`, `ManagedBy`, and `TerraformStack`. `Owner` is `odot-platform-team`, matching this account's other resources. There's no `CostCenter` tag, because no one bills AWS costs back and `Project` already separates this project's costs (answers U2) | User (November 23, 2026) |
 | Terraform state | No existing state bucket; this project creates one | User |
 | Google credentials | Federated (no service account keys) | User |
 | Environments | Production and Development | User |
@@ -211,13 +214,16 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 4. THE Google identity each environment uses SHALL have only `roles/aiplatform.user`, or a custom role with `aiplatform.endpoints.predict`, on its Vertex AI project.
 5. THE Google federation trust SHALL accept tokens only from this account's issuer, and each environment's trust SHALL accept only that environment's task role ARN.
 6. THE token refresher SHALL replace the token file more than 5 minutes before the current token expires.
-7. IF the token refresher cannot get a token THEN the task SHALL be reported unhealthy and an alarm SHALL fire.
-8. THE models developers can use in each environment SHALL all be Claude models at version 4.7 or later, so that the `us` endpoint serves every request and no second upstream is needed. These models are every entry in the `gateway.yaml` `models:` list and, in every managed settings policy, the `availableModels` list, the `model` setting, and the `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, and `ANTHROPIC_DEFAULT_HAIKU_MODEL` values. An alias such as `sonnet` counts as the model its default resolves to.
+7. IF the token refresher cannot get a token THEN a critical alarm SHALL fire, and, while the Bedrock fallback is off, the task SHALL be reported unhealthy so that ECS replaces it.
+8. THE models developers can use in each environment SHALL all be Claude models at version 4.7 or later, so that the `us` endpoint serves every request. These models are every entry in the `gateway.yaml` `models:` list and, in every managed settings policy, the `availableModels` list, the `model` setting, and the `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, and `ANTHROPIC_DEFAULT_HAIKU_MODEL` values. An alias such as `sonnet` counts as the model its default resolves to.
 9. THE gateway SHALL NOT send requests to the Vertex AI `global` endpoint, so that model requests are processed in the United States. Using `global` would first need confirmation that state data-residency rules allow it.
 10. THE gateway SHALL set `auto_include_builtin_models: false`, so that it refuses with `400` any model outside its `models:` list, and every managed settings policy SHALL set `enforceAvailableModels: true` through the `match: {}` catch-all (Requirement 5.12). Each default model in Requirement 5.8 SHALL be in the `models:` list, so new sessions and background tasks start on an allowed model.
 11. IF the GCP build's configuration names a Claude model older than version 4.7 THEN that entry SHALL be replaced with the newest model of the same family (Opus, Sonnet, or Haiku) at version 4.7 or later that's enabled in the project, so that no group loses access to a model family.
 12. THE managed settings in each environment SHALL include a `match: {}` catch-all policy, so that every signed-in developer, including one who matches no other policy, receives the default models, `enforceAvailableModels: true`, and the content-logging settings in Requirement 9.8.
 13. IF the GCP build's managed settings have no catch-all policy THEN the one added for Requirement 5.12 SHALL set only those keys, so that it grants no tool permissions or models beyond the other policies. Who can sign in stays controlled by the IdP registration and `oidc.allowed_email_domains`.
+14. WHERE an environment's `bedrock.enabled` setting is `true`, THE gateway SHALL list an Amazon Bedrock upstream in this account after the Vertex AI upstream, in a US region and using only US cross-region inference profiles (`us.anthropic.*`), so that requests move to Bedrock when Vertex AI fails and model processing stays in the United States. Every model in Requirement 5.8 SHALL have a `us.anthropic.*` profile.
+15. WHERE an environment's `bedrock.enabled` setting is `false`, THE environment SHALL have no Bedrock upstream, and its task role SHALL have no Bedrock permissions.
+16. WHERE an environment's Bedrock fallback is on, THE token refresher SHALL NOT be an essential container, the gateway SHALL start without waiting for it to report healthy, and ECS SHALL restart the token refresher if it exits, so that a failure to get AWS-signed tokens leaves tasks serving through Bedrock instead of taking the service down.
 
 ### Requirement 6: Developer sign-in through the IdP
 
@@ -261,7 +267,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 6. WHERE the environment is Production, THE ECS service SHALL have ECS Exec turned off.
 7. THE deployment SHALL encrypt each environment's logs, database, secrets, and alert topics at rest with that environment's own customer-managed KMS key, with automatic rotation turned on. THE ECR repositories SHALL use AES-256 encryption, because they're shared between environments and the images contain no secrets. THE load balancer access logs SHALL use S3-managed encryption, the only option Elastic Load Balancing supports for log delivery. State policy doesn't require customer-managed keys; they're a design choice (see the design document).
 8. THE containers SHALL run as a non-root user with a read-only root filesystem where the image supports it.
-9. THE deployment SHALL tag every resource that supports tags with the tag set in the design document (`Project`, `Environment`, `Owner`, `CostCenter`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
+9. THE deployment SHALL tag every resource that supports tags with the tag set in the design document (`Project`, `Environment`, `Owner`, `ManagedBy`, `TerraformStack`), applied through Terraform provider default tags so no resource can be created without them.
 10. WHEN an operator applies a change to Production THEN they SHALL apply it with the `AdministratorAccess` permission set from their workstation, only after reviewing the `terraform plan` output and only after the same change passed verification in Development (Requirement 13.4–13.5). Nothing in AWS enforces this order; the release process, plan review, and CloudTrail are the controls. A deployment pipeline with required approvals, or a dedicated Production deployer permission set, is deferred.
 11. THE project's ECR repositories (`claude-gateway*`) SHALL use Amazon Inspector enhanced scanning with continuous rescanning, so stored images are checked again when new vulnerabilities are published.
 12. WHEN Inspector reports an active Critical or High finding on an image in the project's repositories THEN a notification SHALL go to Production's warning topic.
@@ -284,6 +290,8 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 8. THE managed settings the gateway delivers SHALL set `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, and `OTEL_LOG_RAW_API_BODIES` to `0`, and SHALL NOT turn any of them on.
 9. IF a telemetry destination is added later (criterion 5) THEN it SHALL receive only the metadata in criterion 7.
 10. THE verification SHALL confirm that a prompt containing a unique marker string, sent through each environment, appears in none of that environment's log groups or load balancer access logs.
+11. WHERE the Bedrock fallback is enabled, THE environment SHALL send a warning alert within 5 minutes of Bedrock starting to serve requests, and again when Vertex AI takes them back, so that operators know Vertex AI is failing and that model spend is landing on the AWS bill.
+12. THE account's Amazon Bedrock model invocation logging SHALL stay off in the fallback's region, because it would record prompt and response content (criterion 7). The verification SHALL confirm it's off before each environment goes live.
 
 ### Requirement 10: Infrastructure as code
 
@@ -313,6 +321,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 7. THE resilience tests SHALL confirm, before Production go-live, that: stopping one task does not interrupt service beyond requests in flight on that task; a forced RDS Multi-AZ failover (reboot with failover) does not fail signed-in developers' inference requests; and a scale-out from 2 to 4 tasks and back completes without errors.
 8. WHEN DOT Netops reports the Transit Gateway routing complete THEN, before either environment is deployed, verification SHALL confirm that a test task in the app subnets reaches the internet over TCP 443 and resolves a `dot.state.oh.us` name through the shared Resolver rule.
 9. THE verification SHALL confirm, in each environment, that a request for a Claude model older than 4.7 is refused with `400`, and that a new session's first request, a background task, and a request on each default model succeed without a model error.
+10. WHERE the Bedrock fallback is enabled, THE verification SHALL confirm in Development that requests succeed through Bedrock while the Vertex AI upstream is made to fail, and that the warning alert in Requirement 9.11 arrives.
 
 ### Requirement 12: Size and cost
 
@@ -323,7 +332,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 1. THE design document SHALL include an itemized monthly cost estimate for each environment and a combined total.
 2. THE deployment SHALL reuse the shared DOT Netops resources (Transit Gateway, central egress, prefix lists, Resolver rules, Route 53 Profile). It SHALL NOT create a NAT gateway, internet gateway, or VPC interface endpoints, and its only Transit Gateway resource SHALL be the one VPC attachment.
 3. THE design SHALL state the chosen availability settings and the cost of the next size up for Production compute and database.
-4. THE gateway SHALL run without spend limits (no `admin` block in `gateway.yaml`), and this project SHALL NOT set up a GCP budget alert. Vertex AI spend is reviewed from the monthly GCP bill. IF spend limits are turned on later THEN Requirement 15.3 SHALL apply.
+4. THE gateway SHALL run without spend limits (no `admin` block in `gateway.yaml`), and this project SHALL NOT set up a GCP budget alert. Vertex AI spend is reviewed from the monthly GCP bill, and Bedrock fallback spend from the monthly AWS bill. IF spend limits are turned on later THEN Requirement 15.3 SHALL apply.
 
 ### Requirement 13: Production and Development environments
 
@@ -348,6 +357,7 @@ Requirements 1–12 apply to both environments unless a criterion names one. Req
 | Alert recipients (critical and warning) | `matthew.rogers@dot.ohio.gov` | `matthew.rogers@dot.ohio.gov` |
 | Vertex AI upstream | `us` only (Requirement 5.1) | Same as Production |
 | Models | Claude 4.7 and later only (Requirement 5.8) | Same as Production |
+| Bedrock fallback | On (`bedrock.enabled: true`), can be turned off (Requirements 5.14, 5.15) | On, so failover is tested here first |
 | Users | All developers | Platform team and named testers |
 | Resilience tests (Requirement 11.7) | Required before go-live | Not required |
 
@@ -401,12 +411,11 @@ G5 and G6 were answered on November 23, 2026 from Google's documentation and the
 
 ### User
 
-| # | Question | Why it matters |
-| - | - | - |
-| U2 | What values should the `Owner` and `CostCenter` tags carry (for example a team distribution list and an ODOT cost center code)? | The tag keys are set. Terraform refuses to apply until these two values are filled in. |
-| U3 | Would Amazon Bedrock be acceptable as a fallback upstream later? | Optional. Bedrock would remove the cross-cloud credential, but it depends on where the Claude contract and billing sit. Bedrock would run in this same account. |
+Every user question is answered. Question numbers are kept so earlier references still match.
 
-U1 (network approach) is answered: this project builds its own VPC.
+- U1 (network approach) is answered: this project builds its own VPC.
+- U2 (tag values) is answered: `Owner` is `odot-platform-team`, and there's no `CostCenter` tag.
+- U3 (Amazon Bedrock as a fallback) is answered: yes, in both environments, with a setting to turn it off (Requirements 5.14 to 5.16).
 
 ### DOT Netops
 

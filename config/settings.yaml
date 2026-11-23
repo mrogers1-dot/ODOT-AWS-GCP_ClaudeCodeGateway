@@ -19,9 +19,9 @@ project:
   # Applied to every AWS resource. Each stack also adds Environment and TerraformStack.
   tags:
     Project: claude-gateway
-    Owner: null             # U2: team or person responsible
-    CostCenter: null        # U2: ODOT cost center code
+    Owner: odot-platform-team   # the team this account's other resources name
     ManagedBy: terraform
+    # No CostCenter tag: no one bills AWS costs back, and Project separates this project's costs.
 
 aws:
   account_id: "577881328002"
@@ -116,6 +116,12 @@ environments:
       default_opus: null                 # G4, G8: the opus alias, and the model new sessions start on
       default_sonnet: null               # G4, G8: the sonnet alias
       default_haiku: null                # G4, G8: the haiku alias. Each default must also be in allowed
+    # Requirement 5.14: Amazon Bedrock in this account, used only when Vertex AI fails.
+    # Set enabled: false to turn it off. The next apply removes the upstream and the task
+    # role's Bedrock permissions.
+    bedrock:
+      enabled: true
+      region: us-east-2                  # US inference profiles (us.anthropic.*) only, never global
     use_customer_managed_key: true
 
   dev:
@@ -156,4 +162,7 @@ environments:
       default_opus: null                 # G4, G8
       default_sonnet: null               # G4, G8
       default_haiku: null                # G4, G8
+    bedrock:                             # same as Production, so failover is tested here first
+      enabled: true
+      region: us-east-2
     use_customer_managed_key: true

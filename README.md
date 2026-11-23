@@ -30,7 +30,7 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 | Entry point | One internal Application Load Balancer per environment, HTTPS with an ACM certificate, reachable only from the state network |
 | Compute | ECS on Fargate. Production runs 2–4 tasks, Development 1–2 |
 | Database | RDS for PostgreSQL 18. Production `db.t4g.small` Multi-AZ, Development `db.t4g.micro` |
-| Model provider | Claude on Vertex AI, through the `us` multi-region endpoint. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys |
+| Model provider | Claude on Vertex AI, through the `us` multi-region endpoint. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys. Amazon Bedrock in this account is a fallback when Vertex AI fails, and `bedrock.enabled` in the settings file turns it off |
 | Developer sign-in | The state OIDC identity provider. Sessions last 1 hour and renew silently |
 | Alerts | Email to `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments (see [Alerts](#alerts)) |
 | Infrastructure as code | Terraform |
@@ -50,7 +50,7 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
-│   ├── design.md                      Design, decisions D1–D10, costs, risks, verification
+│   ├── design.md                      Design, decisions D1–D11, costs, risks, verification
 │   ├── check-ears.ps1                 Checks every acceptance criterion is in EARS form
 │   └── check-question-refs.ps1        Checks that open-question references point at open questions
 └── diagrams/
@@ -78,6 +78,7 @@ The design plans `infra/` (Terraform), `images/` (container builds), and `docs/`
 | Network | A VPC this project builds and attaches to the Transit Gateway | Design D10 |
 | Vertex AI endpoint | The `us` multi-region endpoint in both environments, never `global`, so processing stays in the US | Requirements 5.1, 5.9 |
 | Models | Claude 4.7 and later only, so `us` serves every request. The gateway refuses any other model, and older models in the GCP build's configuration are replaced with the newest of their family. A catch-all managed-settings policy gives every developer the default models and the content-logging settings | Requirements 5.8, 5.10–5.13 |
+| Bedrock fallback | On in both environments, US inference profiles only, with a warning alert whenever it serves a request. While it's on, a Google token failure alerts but doesn't take tasks down. Set `bedrock.enabled: false` to turn it off | Design D11, Requirements 5.14–5.16, 9.11, 9.12 |
 | Session length | 1 hour | Requirement 6.6 |
 | Production change control | Operators with `AdministratorAccess`, after plan review and Development verification. A pipeline with approvals is deferred | Requirement 8.10 |
 | Image security | Amazon Inspector continuous scanning, alerts on Critical and High findings, and a promotion block. Any future language-package installs go through the ODOT Socket Firewall | Requirements 8.11–8.14 |
@@ -86,6 +87,7 @@ The design plans `infra/` (Terraform), `images/` (container builds), and `docs/`
 | Content in logs | None. Logs and telemetry hold metadata only, and managed settings force Claude Code's content logging off | Requirements 9.7–9.10 |
 | Production sign-in access | Same as the GCP build. Who that includes is recorded from Luke's configuration before go-live | Requirement 6.9 |
 | Log retention | 30 days | Requirement 13.6 |
+| Tags | `Project`, `Environment`, `Owner` (`odot-platform-team`), `ManagedBy`, and `TerraformStack`. No `CostCenter` tag | Requirement 8.9 |
 
 ## Open items
 
@@ -95,7 +97,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | - | - |
 | GCP team (with Luke) | G1–G4 and G7–G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the project's quotas on the `us` endpoint, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation |
 | DOT Netops | N3: one request, sent after the network is built: associate and propagate the new Transit Gateway attachment, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
-| Project owner | U2: values for the `Owner` and `CostCenter` tags<br>U3 (optional): Amazon Bedrock as a fallback model provider |
+| Project owner | None. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
 | Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
 
 ## Configuration
@@ -113,7 +115,7 @@ Check the file after every edit:
 .\config\validate.ps1
 ```
 
-It fails on anything that looks like a secret and on invalid or inconsistent values, such as overlapping subnets, a malformed email address, or Production below 2 tasks. It also lists every value still `null`. On November 23, 2026 it passed, with 24 values pending. It needs Terraform installed and creates nothing in AWS.
+It fails on anything that looks like a secret and on invalid or inconsistent values, such as overlapping subnets, a malformed email address, or Production below 2 tasks. It also lists every value still `null`. On November 23, 2026 it passed, with 22 values pending. It needs Terraform installed and creates nothing in AWS.
 
 ## Alerts
 

@@ -16,7 +16,17 @@ The project has no releases yet, so entries are grouped by date. Dates before No
   - **G6 (`global` and data residency):** answered by not using `global`. Requests to `global` can be processed outside the US.
   - **G2, G4, and G7** were narrowed: the exact org policy value needed, which models to report, and the exact quota metrics to read.
 - The RAM share was re-read: eight network resources, unchanged, and none of them relates to Google Cloud.
+- **U3 (Amazon Bedrock fallback):** answered yes. Both environments list Bedrock in this account after Vertex AI, in us-east-2 with US inference profiles only, and `bedrock.enabled` in the settings file turns it off if Luke doesn't want it (Requirements 5.14, 5.15; design D11). A warning alert fires whenever Bedrock serves a request, because the gateway also fails over on Vertex `429` and `401`/`403` and would otherwise move traffic and spend to the AWS bill unnoticed (Requirement 9.11). Bedrock model invocation logging must stay off (Requirement 9.12).
+- **U2 (tag values):** answered. `Owner` is `odot-platform-team`, the value this account's other resources use. The `CostCenter` tag is dropped, because no one bills AWS costs back and `Project` already separates this project's costs. Every user question is now answered.
+- While the Bedrock fallback is on, a failure to get AWS-signed tokens no longer takes tasks down. The token refresher becomes non-essential with a container restart policy, the gateway waits only for it to start, and the critical alarm still fires, so requests continue through Bedrock (Requirements 5.7 and 5.16). With the fallback off, the refresher stays essential as before.
 - Outbound identity federation was turned on before the bootstrap stack exists, so the GCP team can configure their side now. The bootstrap stack imports the setting and protects it with `prevent_destroy`, because destroying the resource would turn federation off for the whole account.
+
+### Added
+
+- `config/validate.ps1` now rejects any `project.tags` keys other than `Project`, `Owner`, and `ManagedBy`. It caught the old `CostCenter` entry before that was removed. 22 values remain pending.
+- Requirements 5.14–5.16, 9.11, 9.12, and 11.10 for the Bedrock fallback (134 acceptance criteria), and design decision D11 with the upstream, task role permissions, egress host, alarm, failure modes, risks, verification, and a $0-when-idle cost line.
+- A `bedrock` block (`enabled`, `region`) in each environment's settings, `true` and `us-east-2` in both. `config/validate.ps1` rejects a missing block, a non-boolean `enabled`, and a non-US region. Tested with `eu-west-1`, `"yes"`, and a missing block (rejected) and with `true`/`us-east-2` and `false` (accepted).
+- Confirmed-environment entries for Bedrock in this account (US profiles for every Claude 4.7+ model, model access authorized, invocation logging off, permissions allowed by a policy simulation) and for the account's existing tags.
 
 ### Infrastructure
 
