@@ -880,7 +880,8 @@ The GCP team also needs to check:
 
 - Production: confirm the existing registration's redirect URI is `https://claude-gateway.internal.dot.state.oh.us/oauth/callback`, and report which users and groups the registration is assigned to. Production keeps that assignment unchanged (Requirement 6.9), and the answer is recorded in the requirements before go-live.
 - Development: a new OIDC web registration with redirect URI `https://claude-gateway-dev.internal.dot.state.oh.us/oauth/callback`, the same scopes and group claims as Production, assigned only to the platform team and named testers (G9).
-- Both client secrets go directly into each environment's `oidc-client-secret` in Secrets Manager. They're never sent by email or chat.
+- Both client secrets go directly into each environment's `oidc-client-secret` in Secrets Manager. They're never sent by email, chat, ticket, or file. The IdP administrators have no AWS access, and the secret exists only after the environment's first apply, so each one is handed over on an unrecorded call: the administrator generates the client secret and shows it once, and the operator enters it into Secrets Manager. Production gets a new client secret on its existing registration, so the GCP build's secret and the AWS gateway's can each be revoked without affecting the other. Development's registration is created without a secret, which is generated at handover.
+- The GCP handoff asks who administers the registrations (G9), and this document goes to them once the GCP team names them.
 
 ### DNS (`docs/handoff-dns.md`)
 

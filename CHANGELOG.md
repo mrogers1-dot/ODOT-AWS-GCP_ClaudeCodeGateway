@@ -4,6 +4,22 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-11-24
+
+### Decided
+
+- OIDC client secrets are handed over on an unrecorded call. The IdP administrators have no AWS access, and an environment's `oidc-client-secret` exists only after its first apply. So the administrator generates the client secret during the call and shows it once, and the operator enters it into Secrets Manager. Production gets a new client secret on its existing registration rather than a copy of the GCP build's, so either can be revoked without affecting the other. Development's registration is created now, without a secret. The design's IdP handoff and task 2 were updated.
+- The GCP handoff also asks who administers the IdP registrations (G9), and the IdP handoff goes to them once the GCP team names them.
+
+### Added
+
+- Task 2's handoff documents, not yet sent:
+  - `docs/handoff-gcp.md` for Luke and the GCP team: questions G1–G4, G8, and who administers the IdP registrations (G9), with reasons; the values table; the token's `iss`, `sub`, and `aud` claims; the `gcloud` commands; and the checks list.
+  - `docs/handoff-idp.md` for the IdP administrators: confirm Production's redirect URI and report its assignment (G8), create Development's registration (G9), confirm refresh tokens for `offline_access`, and how client secrets are handed over.
+  - Both are written for readers outside this project and ask that no secret be sent by email.
+- `docs/handoffs.tests.ps1`, 38 Pester tests. Each document must carry the values its readers act on, read from `config/settings.yaml` (with Terraform's YAML parser) and the requirements: the issuer, task role ARNs, pool and provider IDs, `roles/aiplatform.user`, redirect URIs, `offline_access`, and its open questions. Every issuer URL, role ARN, redirect URI, Google role, and pool ID in any `docs/handoff-*.md` must be an expected one; a planted wrong value of each kind was caught.
+- Checked against AWS's token claims documentation: for a role session, the token's `sub` is the role ARN, which the providers' attribute condition depends on.
+
 ## 2026-11-23
 
 ### Decided

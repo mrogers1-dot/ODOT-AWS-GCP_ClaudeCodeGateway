@@ -11,10 +11,10 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
 | Production go-live | Not scheduled |
 
-Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture at a glance
 
