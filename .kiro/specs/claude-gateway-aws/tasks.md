@@ -1,0 +1,390 @@
+# Implementation Plan
+
+This plan turns the design into ordered, checkable steps. It builds the shared foundations first, then the network, then Development, then Production, which is the design's apply order: `bootstrap` → `network` → DOT Netops routing → `envs/dev` → `envs/prod`. Work that doesn't wait on another team is grouped early so it can run while the open questions are answered.
+
+## How to use this plan
+
+- **Order.** Tasks are in dependency order. A task marked **Parallel** can run while earlier tasks wait on another team.
+- **Red, green, refactor.** Every task that changes code starts with a check that fails:
+  1. **Red:** write one failing test, or run the check, and see it fail for the expected reason.
+  2. **Green:** write the least code that makes it pass.
+  3. **Refactor:** tidy the code while the tests stay green.
+
+  Tasks that change live infrastructure use the design's verification step as the check: run it first and see it fail, make the change, then run it again. Operator tasks that change no code have Red and Green steps only.
+- **Blocked by** names an open question from the requirements (G1–G4, G8, G9, N3). Do the parts of a task that don't need the answer; leave the rest unchecked.
+- **Operator** marks a step a person runs from the admin workstation with the `dot-web-internal` SSO profile, after reviewing the `terraform plan` output.
+- **After every task:** run `config/validate.ps1` if the settings changed, `terraform fmt -check` and `terraform validate` in every stack that changed, and `test.ps1` (task 1.1). Add a `CHANGELOG.md` entry.
+- **Coverage.** Each task's `_Requirements:_` line names the acceptance criteria it satisfies. `check-task-coverage.ps1` fails if a criterion has no task or a task names a criterion that doesn't exist. Run it after editing this file.
+
+## Decisions this plan makes
+
+The design leaves these open. Each is easy to change before the task that depends on it starts.
+
+1. **Test tools.** Terraform code is tested with `terraform test` and mock providers, which run `plan` only, make no AWS calls, and need no credentials. PowerShell scripts are tested with Pester 5; the workstation has Pester 3.4.0, so task 1.1 installs 5 for the current user. The token-refresher scripts are tested inside their own image with a stub `aws` command. Test files sit next to what they test (`tests/` folders for Terraform, `*.tests.ps1` files for scripts), an addition to the design's layout.
+2. **Where the early checks get their roles.** The network check (verification step 1) and the federation spikes (step 3) need an ECS cluster, IAM roles, a log group, and security groups before an environment's full stack exists. They get them from a targeted apply of that environment's foundation resources (KMS key, log group, security groups, IAM roles, ECS cluster). The network check uses Development's. The design says the spike runs "before its full stack" but not how.
+3. **Scripted checks.** Verification steps that are only commands (1, 3, 4, 5, 6, the Bedrock logging check, and the marker search) become scripts in a new `verify/` folder, so each is the Red and Green check for the task that needs it. The other steps stay manual and are written up in the runbook.
+4. **Settings the design implies but doesn't name.** `database.credential_generation` (the design's `db_password_version`) counts database password rotations. Its name avoids `password`, `secret`, and `token`, which `config/validate.ps1` rejects as secret-like. `alerts.inspector_findings` is `true` for Production and `false` for Development, because the environment roots may differ only in their settings (Requirement 10.2). The GCP build's managed settings go in `config/managed-settings.yaml`, the file "next to the settings file" the design mentions.
+
+## Tasks
+
+### Phase 1: Shared foundations (start now)
+
+- [ ] 1. Prepare the repository and test tools
+
+- [ ] 1.1 Create the layout and a single test runner
+  - Create `infra/`, `images/`, `docs/`, and `verify/` with the files the design's Terraform layout lists, empty for now.
+  - Install Pester 5 for the current user: `Install-Module Pester -Scope CurrentUser -MinimumVersion 5.0 -SkipPublisherCheck`.
+  - Write `test.ps1` at the repository root. It runs `terraform test` in every folder that has a `tests/` folder, every `*.tests.ps1` file, and the three spec checks, and exits non-zero if any fail.
+  - **Red:** add a deliberately failing sample test; `test.ps1` exits 1. **Green:** remove it; `test.ps1` exits 0. **Refactor:** none expected.
+  - _Requirements: 10.1_
+
+- [ ] 1.2 Pin `config/validate.ps1`'s current behavior with tests
+  - `config/validate.tests.ps1` runs the script against copies of `settings.yaml` in a temporary folder. The real file passes. Each of these fails: a secret-like key, Production at 1 task, Production Single-AZ, `vertex_region: global`, a model older than 4.7, a default model missing from `allowed`, a non-US Bedrock region, and a `CostCenter` tag.
+  - These tests pass from the start. They protect the later edits to the script in tasks 10.1 and 11.
+  - **Red:** before writing each case, break the fixture the other way (for example, a valid region) and confirm the test fails. **Green:** restore the case. **Refactor:** share fixture setup between cases.
+  - _Requirements: 10.6, 7.3, 5.8, 5.9, 3.3, 13.6_
+
+- [ ] 2. Write and send the GCP and IdP handoffs **(Parallel; send first, because the answers unblock most later tasks)**
+  - `docs/handoff-gcp.md`: questions G1–G4 and G8 with their reasons, the values table, the `gcloud` commands, and the checks list, all from the design's GCP handoff section. It names the issuer `https://a13f4a62-0824-49a9-9611-a9e1aeefcd79.tokens.sts.global.api.aws` and each environment's task role ARN as the only accepted subject, and asks for `roles/aiplatform.user` only.
+  - `docs/handoff-idp.md`: confirm Production's redirect URI and report who the registration is assigned to (G8, Requirement 6.9); create Development's registration (G9); confirm the IdP issues refresh tokens for `offline_access` or its equivalent. Client secrets go straight into Secrets Manager, never by email or chat.
+  - **Red:** before writing, list the values each document must carry (issuer URL, task role ARNs, provider IDs, redirect URIs) and check each against `config/settings.yaml` and the design. **Green:** write the documents; every value matches, and `check-question-refs.ps1`, which also scans `docs/*.md`, passes. **Operator:** send both documents.
+  - _Requirements: 5.4, 5.5, 6.2, 6.7, 13.3_
+
+- [ ] 3. Record each answer as it arrives **(ongoing until no question is open)**
+  - Set the answered values in `config/settings.yaml`, remove the question's row from the requirements' open questions (its number is retired, not reused), and add a `CHANGELOG.md` entry under **Decided**.
+  - **Red:** `config/validate.ps1` lists the value as pending, and after the row is removed, `check-question-refs.ps1` lists every place that still names the question. **Green:** set the value and update each listed place; both checks pass, and `validate.ps1` lists one fewer pending value.
+  - _Requirements: 10.6_
+
+- [ ] 4. Bootstrap stack (`infra/bootstrap`)
+
+- [ ] 4.1 Tests for the bootstrap stack
+  - `infra/bootstrap/tests/bootstrap.tftest.hcl`, with a mock AWS provider, asserts:
+    - State bucket `claude-gateway-tfstate-577881328002`: versioning on, noncurrent versions expire after 90 days, SSE-S3, all four Block Public Access settings, `BucketOwnerEnforced`, a bucket policy that denies `aws:SecureTransport = false`, and no `force_destroy`.
+    - ECR repositories `claude-gateway` and `claude-gateway-token-refresher`: `IMMUTABLE` tags, `AES256`, and lifecycle rules keeping 10 `prod-*` images at priority 1 and 20 other images at priority 2.
+    - Inspector enabled for `ECR`, and registry scanning `ENHANCED` with one `CONTINUOUS_SCAN` rule for `claude-gateway*`.
+    - `aws_iam_outbound_web_identity_federation` is declared with an `import` block for `577881328002`.
+    - Provider default tags are `project.tags` plus `Environment = shared` and `TerraformStack = bootstrap`.
+  - **Red:** run `terraform test` with no stack code; it fails.
+  - _Requirements: 10.1, 3.2, 8.7, 8.9, 8.11_
+
+- [ ] 4.2 Write the bootstrap stack
+  - **Green:** `versions.tf` (Terraform ≥ 1.11, `aws ~> 6.x`), `main.tf`, and `outputs.tf` (state bucket, repository URLs, `outbound_issuer_url`), reading `config/settings.yaml`. The federation resource and the state bucket have `prevent_destroy = true`.
+  - **Refactor:** move repeated names into locals built from `project.name` and `aws.account_id`.
+  - _Requirements: 10.1, 5.3, 8.11_
+
+- [ ] 4.3 Apply the bootstrap stack **(Operator)**
+  - **Red:** `aws inspector2 batch-get-account-status` shows ECR scanning off, and `aws ecr get-registry-scanning-configuration` shows `BASIC`.
+  - **Green:** apply with local state. The plan must show the federation setting as an import with no changes; stop if it shows any change. Then move the state to the bucket with `terraform init -migrate-state` (`use_lockfile = true`, key `claude-gateway/bootstrap.tfstate`) and delete the local copy. Both commands from the Red step now show Inspector on and `ENHANCED` scanning.
+  - _Requirements: 10.1, 8.11_
+
+- [ ] 5. Network stack (`infra/network`)
+
+- [ ] 5.1 Tests for the network stack
+  - `infra/network/tests/network.tftest.hcl`, with a mock AWS provider, asserts:
+    - VPC `10.231.230.0/23` with DNS resolution and DNS hostnames on and no IPv6 block.
+    - Eight subnets, placed by AZ ID (`use2-az1`, `use2-az2`) with the CIDRs from `network.availability_zones`, none assigning public IPs.
+    - Route tables: app has `0.0.0.0/0` to `tgw-06ff2337c6cc6fb3e` and the S3 endpoint; load balancer has only `pl-0082be12f935f8c02` to the Transit Gateway; data and Transit Gateway tables have no routes beyond local.
+    - The Transit Gateway attachment uses only the two Transit Gateway subnets, with DNS support on, appliance mode off, and both default route table arguments unset.
+    - The S3 gateway endpoint policy allows only `s3:GetObject` on `arn:aws:s3:::prod-us-east-2-starport-layer-bucket/*`.
+    - Two Resolver rule associations and one Route 53 Profile association.
+    - Flow logs for `ALL` traffic to `/vpc/claude-gateway/flow-logs`, retained 30 days.
+    - The default security group has no ingress or egress rules.
+    - The outputs `vpc_id`, `vpc_cidr`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`, and `tgw_attachment_id` exist.
+  - `infra/tests/forbidden-resources.tests.ps1` (Pester) fails if any `.tf` file under `infra/` declares an internet gateway, NAT gateway, egress-only internet gateway, interface VPC endpoint, Transit Gateway route, route table, association, or propagation, a Transit Gateway, a managed prefix list resource, or a Resolver rule resource. Data sources and associations are allowed.
+  - **Red:** the network tests fail with no stack code. For the Pester test, a sample `.tf` file with `aws_nat_gateway` in a temporary folder makes it fail.
+  - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.8, 14.9, 14.10, 12.2, 10.3_
+
+- [ ] 5.2 Write the network stack
+  - **Green:** `backend.tf` (key `claude-gateway/network.tfstate`), `providers.tf` (default tags with `Environment = shared`, `TerraformStack = network`), `settings.tf`, `vpc.tf`, `tgw.tf`, `endpoints.tf`, `dns.tf`, `flow_logs.tf`, and `outputs.tf`. Netops resources are referenced by ID from `netops` in the settings file.
+  - **Refactor:** build the subnets and route table associations with one `for_each` over AZs and tiers.
+  - _Requirements: 14.11, 1.1, 8.9, 10.3_
+
+- [ ] 5.3 Apply the network stack **(Operator)**
+  - **Red:** `aws ec2 describe-vpcs --region us-east-2` returns no VPC.
+  - **Green:** apply after reviewing the plan, which must show only this project's resources. The VPC exists, and the attachment `claude-gateway` shows `available` with no Transit Gateway route table association yet.
+  - _Requirements: 14.1, 14.6, 14.11_
+
+- [ ] 6. Send DOT Netops request N3 **(Operator. Blocked by N3 for completion)**
+  - Write `docs/handoff-netops.md` from the design's DOT Netops table, with the attachment ID from the network output `tgw_attachment_id` and the design's Egress table attached. Send it.
+  - **Red:** a traceroute from the workstation to `10.231.230.10` stops at `10.16.3.2`, and `aws ec2 describe-transit-gateway-attachments` shows no association for the attachment.
+  - **Green:** after Netops replies, the attachment shows an association, and the traceroute reaches AWS. Task 12 then confirms the full path.
+  - _Requirements: 14.7, 5.2_
+
+### Phase 2: Images and promotion (Parallel)
+
+- [ ] 7. Token-refresher image (`images/token-refresher`)
+
+- [ ] 7.1 Tests for the token-refresher scripts
+  - `images/token-refresher/test.ps1` builds the image and runs shell tests inside it with a stub `aws` on `PATH`. Sleep intervals come from environment variables so tests run in seconds; the defaults stay 900 s and 60 s. The tests check:
+    - `write-config.sh` writes `/run/gateway/gateway.yaml` from `GATEWAY_YAML` and `/run/gcp/credentials.json` from `GCP_CREDENTIALS_JSON`, each with mode 0640, and exits 0.
+    - `refresh-token.sh` calls `aws sts get-web-identity-token` with `--region us-east-2`, the regional endpoint, `--audience "$GCP_TOKEN_AUDIENCE"`, `--signing-algorithm RS256`, and `--duration-seconds 3600`. It writes `token.tmp` and then renames it to `token`, so a reader never sees a partial file.
+    - On a failed call, it logs `TOKEN_REFRESH_FAILED` and retries after the retry interval. A call that hangs is stopped after 60 s.
+    - `healthcheck.sh` exits 0 when the token is non-empty and under 1800 s old, and non-zero when it's missing, empty, or older.
+    - The image runs as a non-root UID, and `/run/gateway` and `/run/gcp` are owned by that UID.
+  - **Red:** the tests fail with no scripts.
+  - _Requirements: 5.3, 5.6, 5.7, 8.8_
+
+- [ ] 7.2 Write the token-refresher image
+  - **Green:** a `Dockerfile` on `public.ecr.aws/aws-cli/aws-cli:<images.aws_cli_image_tag>`, the three scripts, and `build.ps1`. Choose a pinned 2.x tag that includes `sts get-web-identity-token` and record it in the settings file. `build.ps1` refuses to run while the tag is `null`, builds `linux/amd64`, pushes with a `<version>-<yyyymmdd>-<n>` tag, and prints the digest. The image installs no language packages; a comment in the `Dockerfile` says any future install goes through `sfw.dot.state.oh.us`.
+  - **Refactor:** share the token path and intervals between scripts through one sourced file.
+  - _Requirements: 8.8, 8.14, 13.4_
+
+- [ ] 7.3 Build and push the token-refresher image **(Operator)**
+  - **Red:** `aws ecr describe-images --repository-name claude-gateway-token-refresher` lists nothing.
+  - **Green:** run `build.ps1`, set the digest in `environments.dev.gateway.refresher_image_digest`, and run `config/validate.ps1`. Inspector shows a completed scan for the digest.
+  - _Requirements: 13.4_
+
+- [ ] 8. Gateway image (`images/gateway`) **(Blocked by G8: Luke's Dockerfile and pinned Claude Code version)**
+
+- [ ] 8.1 Tests for the gateway image
+  - `images/gateway/image.tests.ps1` (Pester, using Docker) checks:
+    - `claude --version` in the image equals `images.claude_code_version`, which is at least 2.1.295.
+    - The image's user is non-root, and the binary runs with `--read-only` and a tmpfs `/tmp`.
+    - `/etc/claude/rds-global-bundle.pem` exists and parses as PEM certificates.
+    - No `gateway.yaml` exists anywhere in the image.
+    - `build.ps1` stops when the release manifest's signature or the binary's checksum doesn't verify. The test uses a tampered checksum.
+    - `build.ps1` refuses to run while `images.claude_code_version` is `null` or below 2.1.295.
+  - **Red:** the tests fail with no image.
+  - _Requirements: 3.2, 4.4, 8.8_
+
+- [ ] 8.2 Write the gateway image
+  - **Green:** use Luke's `Dockerfile` if it meets the design's list; otherwise write one on a glibc base. `build.ps1` downloads the pinned `linux-x64` binary, verifies it against the GPG-signed `manifest.json`, downloads the RDS CA bundle fresh, builds `linux/amd64`, pushes, and prints the digest. Nothing environment-specific goes in the image, and no language packages are installed.
+  - **Refactor:** share the push and tag logic with the token-refresher `build.ps1`.
+  - _Requirements: 3.2, 4.4, 7.3, 8.14_
+
+- [ ] 8.3 Build and push the gateway image **(Operator)**
+  - **Red:** `aws ecr describe-images --repository-name claude-gateway` lists nothing.
+  - **Green:** run `build.ps1`, set the digest in `environments.dev.gateway.gateway_image_digest`, and run `config/validate.ps1`. Inspector shows a completed scan.
+  - _Requirements: 13.4_
+
+- [ ] 9. Promotion script (`images/promote.ps1`)
+
+- [ ] 9.1 Tests for the promotion script
+  - `images/promote.tests.ps1` (Pester, with `aws` mocked) checks that the script:
+    - stops when Inspector hasn't finished scanning the digest;
+    - stops and lists the findings when the digest has active Critical or High findings;
+    - continues when each finding is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception with the finding ID, a reason, and an expiry date that hasn't passed;
+    - stops when the exception is missing or expired;
+    - on success, adds `prod-<yyyymmdd>-<n>` to the same digest with the next free `n`, and changes no other tag.
+  - **Red:** the tests fail with no script.
+  - _Requirements: 8.13, 13.4_
+
+- [ ] 9.2 Write the promotion script
+  - **Green:** write `promote.ps1`, and define the `CHANGELOG.md` exception line format it reads. The runbook (task 16) documents that format.
+  - **Refactor:** separate the finding check from the tagging so each is tested on its own.
+  - _Requirements: 8.13_
+
+### Phase 3: Environment module (Parallel; needs no AWS access)
+
+- [ ] 10. Gateway module (`infra/modules/gateway`) and environment roots
+  - Each subtask adds a test file under `infra/modules/gateway/tests/` with a mock AWS provider and fixture inputs (one Production-like and one Development-like environment section, with Bedrock on and off). Write the test first and see it fail, write the module code, then refactor.
+
+- [ ] 10.1 Inputs, settings, and refusing `null` values
+  - **Red:** a test with `oidc.client_id: null` expects the plan to fail with a message naming that setting; a test with valid inputs expects success.
+  - **Green:** typed variables with validation for the environment name, its settings section, the shared sections, and the network outputs. Add `database.credential_generation: 1` and `alerts.inspector_findings` (`true` for Production, `false` for Development) to the settings file, and teach `config/validate.ps1` to check them, with a case for each in `config/validate.tests.ps1`.
+  - **Refactor:** keep all settings lookups in one `locals` block.
+  - _Requirements: 10.2, 10.6, 13.6_
+
+- [ ] 10.2 KMS key
+  - **Red:** a test expects `alias/claude-gateway-<env>`, automatic rotation, and a key policy with the account root as administrator, CloudWatch Logs limited by encryption context to the environment's log groups, and `cloudwatch.amazonaws.com` and `events.amazonaws.com` allowed `kms:GenerateDataKey*` and `kms:Decrypt`. With `use_customer_managed_key: false`, no key is created.
+  - **Green:** `kms.tf`.
+  - **Refactor:** build the key policy with `aws_iam_policy_document`.
+  - _Requirements: 8.7, 8.4, 13.7_
+
+- [ ] 10.3 Security groups
+  - **Red:** a test expects the three groups and only these rules: load balancer 443 in from `pl-0082be12f935f8c02` and 8080 out to the service group; service 8080 in from the load balancer group, 443 out to `0.0.0.0/0`, and 5432 out to the database group; database 5432 in from the service group and no outbound rules.
+  - **Green:** `security_groups.tf`, using separate rule resources.
+  - **Refactor:** none expected.
+  - _Requirements: 8.1, 1.4, 4.2, 8.4, 13.7_
+
+- [ ] 10.4 Certificate
+  - **Red:** a test expects an ACM certificate for exactly the environment's hostname, DNS validation, RSA 2048, a validation resource, and an `acm_validation_records` output.
+  - **Green:** `acm.tf`.
+  - _Requirements: 2.1, 2.7, 13.2_
+
+- [ ] 10.5 Load balancer and access logs
+  - **Red:** a test expects:
+    - an `internal`, `ipv4` ALB in the load balancer subnets, idle timeout 3600 s, `drop_invalid_header_fields`, and deletion protection on;
+    - one HTTPS 443 listener with `ELBSecurityPolicy-TLS13-1-2-2021-06` and the environment's one certificate, and no port 80 listener;
+    - an `ip` target group on HTTP 8080 with health check `GET /readyz`, matcher `200`, interval 15 s, healthy 2, unhealthy 3, and deregistration delay 30 s;
+    - an access log bucket `claude-gateway-<env>-alb-logs-577881328002` with SSE-S3, public access blocked, a TLS-only policy that allows ELB log delivery, and expiry after `logs.retention_days`.
+  - **Green:** `alb.tf` and `alb_logs.tf`.
+  - **Refactor:** none expected.
+  - _Requirements: 1.1, 1.3, 2.2, 2.3, 2.4, 3.4, 3.5, 3.6, 3.7, 9.6, 8.7, 10.5_
+
+- [ ] 10.6 Database
+  - **Red:** a test expects:
+    - PostgreSQL major version 18 from the settings, with the class, Multi-AZ setting, storage (gp3, 20 GiB, autoscaling to 100 GiB), backup retention, and maintenance window from the settings, a 05:00–06:00 UTC backup window, and automatic minor upgrades;
+    - the data subnets, not publicly accessible, the environment's KMS key, deletion protection, a final snapshot, and `copy_tags_to_snapshot`;
+    - a parameter group with `rds.force_ssl = 1` and `log_min_duration_statement = 1000`;
+    - Database Insights Standard, `postgresql` and `upgrade` log exports, and Enhanced Monitoring at the settings' interval (off when it's 0);
+    - master user `gateway`, database `claude_gateway`, and the password sent through `password_wo` with `credential_generation` as its version.
+  - A second test expects the plan to fail when `(gateway.max_tasks × 2) × 5` connections exceed the instance class's approximate connection limit, using a lookup table of limits in the module.
+  - **Green:** `rds.tf`.
+  - **Refactor:** none expected.
+  - _Requirements: 4.1, 4.2, 4.3, 4.5, 4.6, 4.9, 4.10, 10.5_
+
+- [ ] 10.7 Secrets
+  - **Red:** a test expects three secrets, `claude-gateway-<env>/jwt-secret`, `/oidc-client-secret`, and `/db-password`, each with the environment's KMS key and a 7-day recovery window. The JWT and database values are written with `secret_string_wo` from ephemeral `random_password` values, `secret_string` is never set, and the OIDC secret has no value.
+  - **Green:** `secrets.tf`. The database password secret shares the RDS `password_wo` value and version.
+  - **Refactor:** none expected.
+  - _Requirements: 7.1, 7.2, 7.3, 4.8_
+
+- [ ] 10.8 IAM roles
+  - **Red:** a test expects:
+    - execution role `claude-gateway-<env>-exec`: trust `ecs-tasks.amazonaws.com` with `aws:SourceAccount`; ECR pull on the two repositories, `ecr:GetAuthorizationToken` on `*`, log writes to the environment's log group only, `secretsmanager:GetSecretValue` on the environment's three secret ARNs only, and `kms:Decrypt` on its own key through Secrets Manager only;
+    - task role `claude-gateway-<env>-task` with `sts:GetWebIdentityToken` under the design's audience, RS256, and 3600-second conditions;
+    - with `bedrock.enabled: true`, the two Bedrock statements from the design; with `false`, no Bedrock action anywhere in the role.
+  - **Green:** `iam.tf`.
+  - **Refactor:** build the policies with `aws_iam_policy_document`.
+  - _Requirements: 8.2, 8.3, 8.4, 5.14, 5.15, 13.7_
+
+- [ ] 10.9 `gateway.yaml` and Google credential templates
+  - **Red:** a test renders both templates and checks the result with `yamldecode` and `jsondecode`:
+    - `listen.public_url` is the environment's Public URL, `trusted_proxies` are the load balancer subnet CIDRs, and `access_control.allow_cidrs` are the state prefix list's entries;
+    - `session.ttl_hours` is 1, and OIDC `scopes` include `offline_access` or the IdP's equivalent;
+    - the store URL uses `sslmode=verify-full` with no `sslrootcert`, the password is `${GATEWAY_DB_PASSWORD}`, and `readiness_grace_seconds` is 300;
+    - upstream `vertex-us` has `region: us`, never `global`; `bedrock-fallback` follows it with `bedrock.region` only when `bedrock.enabled` is `true`;
+    - `auto_include_builtin_models` is `false`, and `models` is exactly `models.allowed`;
+    - there's no `admin` block and no telemetry or OTLP block, and every secret is a `${...}` reference, not a value;
+    - every managed policy carries the three `ANTHROPIC_DEFAULT_*_MODEL` values and the five `OTEL_LOG_*` variables set to `"0"`, and the `match: {}` policy sets `enforceAvailableModels: true`. A fixture managed-settings file stands in for the GCP build's until task 11;
+    - the credential file has the design's audience, token URL, impersonation URL, and `credential_source.file` of `/run/gcp/token`.
+  - **Green:** `templates/gateway.yaml.tftpl` and `templates/gcp-credentials.json.tftpl`, rendered with `templatefile()`.
+  - **Refactor:** move the policy merging (defaults and `OTEL_LOG_*` into every policy) into one local.
+  - _Requirements: 1.5, 2.5, 3.8, 4.4, 4.7, 5.1, 5.3, 5.9, 5.10, 5.12, 5.14, 5.15, 6.6, 6.7, 7.4, 9.5, 9.7, 9.8, 12.4_
+
+- [ ] 10.10 ECS cluster, task definition, and service
+  - **Red:** a test expects:
+    - cluster `claude-gateway-<env>` with Container Insights on;
+    - a task with 1024 CPU and 2048 MiB from the settings, `X86_64`, `awsvpc`, and the three ephemeral volumes;
+    - images referenced as `repo@sha256:<digest>`;
+    - `config-init`, `token-refresher`, and `gateway` with the design's commands, mounts, start order, and health check. With the fallback off, the refresher is essential and the gateway waits for it to be `HEALTHY`. With it on, the refresher is non-essential, has the design's restart policy, and the gateway waits only for `START`;
+    - every container non-root with a read-only root filesystem; the gateway with `stopTimeout` 30, the design's environment variables, and the three secrets through `secrets`; `awslogs` to `/ecs/claude-gateway-<env>`;
+    - the service on Fargate in the app subnets, no public IP, the service security group, `minimum_healthy_percent` 100, `maximum_percent` 200, circuit breaker with rollback, AZ rebalancing on, ECS Exec off, a 60-second health check grace period, propagated tags, and `desired_count` ignored after creation.
+  - **Green:** `ecs.tf`.
+  - **Refactor:** build the container definitions from one local per container.
+  - _Requirements: 3.1, 3.2, 3.3, 3.9, 3.10, 3.12, 5.7, 5.16, 7.1, 8.6, 8.8, 9.1, 9.2_
+
+- [ ] 10.11 Autoscaling
+  - **Red:** a test expects a scalable target between `gateway.min_tasks` and `gateway.max_tasks`, target tracking on average CPU 60% and memory 70%, a 300 s scale-in cooldown, and a 60 s scale-out cooldown.
+  - **Green:** `autoscaling.tf`.
+  - _Requirements: 3.3, 3.11_
+
+- [ ] 10.12 Alarms, notifications, and dashboard
+  - **Red:** a test expects:
+    - the log group with `logs.retention_days` and the environment's key;
+    - the critical and warning SNS topics with that key and one email subscription per address in `alerts`;
+    - every alarm in the design's Observability table, with thresholds from the environment's task counts and instance class. The "Bedrock fallback used" alarm exists only when the fallback is on, treats missing data as not breaching, and notifies on OK as well. Its log pattern is a placeholder until task 15.3;
+    - the RDS event subscription (failure to critical, the rest to warning), the ECS `SERVICE_DEPLOYMENT_FAILED` rule to critical, and the ACM rule to warning;
+    - the Inspector Critical and High findings rule for `claude-gateway*` to warning, only when `alerts.inspector_findings` is `true`;
+    - the `claude-gateway-<env>` dashboard.
+  - **Green:** `monitoring.tf` and `dashboard.tf`.
+  - **Refactor:** drive the alarms from one map of definitions.
+  - _Requirements: 9.1, 9.3, 9.4, 9.11, 2.6, 5.7, 8.12_
+
+- [ ] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)
+  - **Red:** `infra/envs/roots.tests.ps1` (Pester) compares the two roots and fails if they differ in anything but the environment name and the state key. A `terraform test` in each root, with the network remote state overridden, expects default tags `project.tags` plus `Environment` and `TerraformStack = envs/<env>`, and expects the module to receive only that environment's section.
+  - **Green:** `backend.tf` (keys `claude-gateway/dev.tfstate` and `claude-gateway/prod.tfstate`), `providers.tf`, and `main.tf`, which decodes the settings once and calls the module by relative path.
+  - **Refactor:** none expected.
+  - _Requirements: 10.2, 13.1, 8.9_
+
+- [ ] 11. Managed settings from the GCP build **(Blocked by G4 and G8)**
+  - Copy the GCP build's `managed` policies into `config/managed-settings.yaml`. Keep the group rules unchanged. Replace each Claude model older than 4.7 with the newest enabled model of the same family, and add a `match: {}` catch-all if there's none, holding only the default models, `enforceAvailableModels: true`, and the content-logging settings.
+  - **Red:** extend `config/validate.ps1` and its tests to read this file. It fails when any `availableModels`, `model`, or `ANTHROPIC_DEFAULT_*_MODEL` value is older than 4.7, when the catch-all is missing, or when an added catch-all sets other keys. Run it on the file as copied from the GCP build and see the failures it expects.
+  - **Green:** make the replacements and add the catch-all; the check and the module tests from task 10.9, now run against the real file, pass.
+  - **Refactor:** none expected.
+  - _Requirements: 5.8, 5.10, 5.11, 5.12, 5.13, 6.5_
+
+### Phase 4: Development
+
+- [ ] 12. Network check, verification step 1 **(Blocked by N3)**
+  - `verify/network-check.ps1` applies Development's foundation resources with `-target` (KMS key, log group, security groups, IAM roles, ECS cluster), then runs a one-off Fargate task in an app subnet. The task reaches `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` on 443, resolves `sfw.dot.state.oh.us` to `10.231.120.232` and `10.231.121.57`, and records its public egress IP from `https://checkip.amazonaws.com`. For inbound, a temporary security group that admits 443 from the state prefix list and a temporary listener let the workstation run `Test-NetConnection <task IP> -Port 443`. The script deletes the temporary group afterwards and checks that flow logs show accepted traffic through the Transit Gateway subnets.
+  - **Red:** run it before Netops confirms routing; it fails at the first outbound call.
+  - **Green:** after Netops confirms, it passes. Record the egress IP in the requirements' confirmed environment, for G2 if VPC Service Controls turn up.
+  - _Requirements: 11.8, 5.2, 6.3, 1.1_
+
+- [ ] 13. Development federation spike, verification step 3 **(Blocked by G1, G2, G3, and N3)**
+  - `verify/federation-spike.ps1 -Environment dev` runs the token-refresher image as a one-off task with `claude-gateway-dev-task`. It gets a token, exchanges it at Google STS, impersonates Development's service account, and calls Vertex AI `count-tokens:rawPredict` on the `us` endpoint. A second run starts `claude gateway` with the credential file against `region: us`. If the gateway rejects `us`, set the upstream's `base_url` to `https://aiplatform.us.rep.googleapis.com` and record the change in the design. The script also asks for a token with Production's audience and expects `AccessDenied`.
+  - **Red:** run it before the GCP team creates the provider; the exchange fails.
+  - **Green:** after G1–G3 are answered and set up, every call succeeds and the Production-audience request is refused.
+  - _Requirements: 5.3, 5.5, 8.3, 5.1_
+
+- [ ] 14. Deploy Development **(Blocked by G4, G8, and G9; needs tasks 8.3, 11, and 13)**
+  - **Operator, before the apply:** invoke each model in `models.allowed` once on Bedrock from the workstation, so any Marketplace subscription completes.
+  - Write `docs/handoff-dns.md` with the design's four records and the `nslookup` check.
+  - **Red:** `verify/verify-env.ps1 -Environment dev` fails. It runs verification steps 4–6: the hostname resolves only to RFC 1918 addresses with no AAAA record, discovery returns `issuer` equal to the Public URL with a trusted certificate, and `POST /oauth/device_authorization` returns a `user_code`. It also checks that Bedrock model invocation logging is off in us-east-2.
+  - **Green:** apply `infra/envs/dev`. Publish the ACM validation CNAME in public DNS so the apply completes, and the state DNS CNAME to `alb_dns_name`. Set the OIDC client secret with `aws secretsmanager put-secret-value --secret-string file://…`. Confirm both SNS subscriptions. `verify-env.ps1` passes, which also shows the gateway ran its migrations as the `gateway` user.
+  - _Requirements: 1.2, 1.6, 2.7, 4.5, 6.3, 9.4, 9.12, 10.4, 11.1, 11.2, 11.3, 13.2_
+
+- [ ] 15. Verify Development, steps 7–10
+
+- [ ] 15.1 Sign-in, models, and content checks
+  - **Red:** `verify/find-marker.ps1 -Environment dev -Marker <value>` searches the environment's ECS, RDS, and flow log groups and that day's ALB access logs. Run it with a marker that does appear in a log, to prove it finds one.
+  - **Green:** a tester runs `/login`, gets a model response, and runs the model checks from step 7: the first request in a new session and the session title succeed, `/model` lists only `models.allowed`, each default model answers, `claude-haiku-4-5` returns `400`, and `GET /managed/settings` carries the catch-all keys. The tester sends a prompt with a new random marker, and `find-marker.ps1` finds nothing.
+  - _Requirements: 6.4, 11.4, 11.9, 9.7, 9.10_
+
+- [ ] 15.2 Long stream, access control, and rollback
+  - A prompt with more than 60 s between output tokens completes (step 8). A request from outside the state prefix list is refused (step 9; task 19.1 adds the cross-environment database check once Production exists). A deliberately bad configuration rolls back on its own, and the good revision is redeployed (step 10).
+  - _Requirements: 3.6, 11.5, 1.4, 3.10_
+
+- [ ] 15.3 Bedrock fallback and token failure
+  - **Red:** the "Bedrock fallback used" alarm still has its placeholder pattern, so it can't fire.
+  - **Green:** deploy a test revision whose `vertex-us` names a GCP project the service account can't use. Requests still succeed, and the gateway log names `bedrock-fallback`. Copy that log line's pattern into the module, apply, and confirm the warning arrives, then arrives again as OK after the normal revision is redeployed. Confirm the normal deployment raised no fallback alarm. Then attach a temporary policy denying `sts:GetWebIdentityToken` to `claude-gateway-dev-task`. The critical "Token refresh failing" alarm fires, tasks stay healthy, and requests move to Bedrock once the Google token expires. Remove the policy, and the refresher recovers.
+  - _Requirements: 11.10, 9.11, 5.7, 5.16_
+
+### Phase 5: Operator and developer documents
+
+- [ ] 16. Developer setup and runbook
+  - `docs/developer-setup.md`: minimum Claude Code version, the managed settings and `forceLoginGatewayUrl` for Production, the Development URL for testers' user settings only, each environment's SHA-256 certificate fingerprint, `NO_PROXY` guidance, and the Netskope note.
+  - `docs/runbook.md`:
+    - releases, with the Development-first order, plan review, `promote.ps1`, its exception line format, and the Bedrock logging check at each release;
+    - Production change control: `AdministratorAccess` from the workstation, after plan review and Development verification, with CloudTrail as the record;
+    - gateway upgrades;
+    - rotating the JWT secret (prepend, wait `session.ttl_hours`, drop), the OIDC client secret, and the database password (increment `credential_generation`, apply, force a new deployment);
+    - certificate renewal and republishing the fingerprint;
+    - scaling;
+    - database replacement from a backup or with a new empty instance;
+    - full environment rebuild and teardown, including the explicit override needed to delete the RDS instance and load balancer;
+    - recovery: the 1-hour target, no data-loss target, us-east-2 only;
+    - spend limits: none today, and turning them on means revisiting the recovery plan;
+    - telemetry: none today, and any destination added later gets metadata only.
+  - **Red:** `docs/docs.tests.ps1` (Pester) fails until both documents have a section for each item above.
+  - **Green:** write the documents. Run the database password rotation once in Development and record the result.
+  - _Requirements: 11.6, 7.5, 4.8, 8.5, 8.10, 13.5, 9.9, 12.4, 15.1, 15.2, 15.3, 15.4_
+
+### Phase 6: Production
+
+- [ ] 17. Production federation spike **(Blocked by G1, G2, G3, and G8)**
+  - **Red:** `verify/federation-spike.ps1 -Environment prod`, after a targeted apply of Production's foundation resources, fails before the GCP team creates Production's provider.
+  - **Green:** after they do, it passes, and a token with Development's audience is refused for `claude-gateway-prod-task`.
+  - _Requirements: 5.5, 5.3_
+
+- [ ] 18. Promote and deploy Production **(Operator)**
+  - Run `promote.ps1` on the digests that passed in Development, set them in `environments.prod.gateway`, and copy the settings changes Development verified into Production's section. Run `config/validate.ps1`. Invoke each model on Bedrock once, as in task 14.
+  - **Red:** `verify/verify-env.ps1 -Environment prod` fails.
+  - **Green:** review the `terraform plan`, which must show no change outside `infra/envs/prod`, and apply. Publish the DNS records from `docs/handoff-dns.md`, set the OIDC client secret, and confirm the SNS subscriptions. `verify-env.ps1` passes, with two healthy tasks in different AZs and a Multi-AZ database.
+  - _Requirements: 6.1, 8.10, 13.4, 13.5, 3.3, 4.1, 11.1, 11.2, 11.3_
+
+- [ ] 19. Verify Production
+
+- [ ] 19.1 Smoke, content, and isolation checks
+  - Run verification steps 4–9 against Production, including `find-marker.ps1` with a new marker and the cross-environment database check in both directions.
+  - _Requirements: 11.4, 11.5, 11.9, 9.10, 8.4, 13.7_
+
+- [ ] 19.2 Resilience tests
+  - Stop one task while a developer streams on the other, force an RDS failover while a signed-in developer sends requests, and scale from 2 to 4 tasks and back (step 11). Record the results in the runbook.
+  - _Requirements: 11.7_
+
+- [ ] 19.3 Restore drill
+  - Time both database replacements against the 1-hour target (step 12): Production's latest backup restored to a separate instance inside Production's boundary and booted with a one-off Production task off the load balancer, and Development's database replaced with a new empty one through `terraform apply -replace`. Record the times and exact steps in the runbook.
+  - _Requirements: 15.1, 15.5_
+
+- [ ] 20. Go-live checklist
+  - Record in the requirements who Production's sign-in configuration allows, from Luke's configuration and the IdP owners' answer (G8).
+  - Confirm the IdP issues refresh tokens. If it doesn't, revisit the 1-hour session length with the project owner before go-live.
+  - Confirm Bedrock model invocation logging is still off, both SNS subscriptions are confirmed, and `docs/developer-setup.md` has Production's fingerprint. Update the README status table.
+  - _Requirements: 6.8, 6.9, 9.12, 11.6_
+
+- [ ] 21. Review after two weeks of Production use
+  - Compare task CPU and memory in Container Insights with the 1 vCPU and 2 GB size, and check whether the upstream-request-limit alarm fired before the scaling targets did. Compare the AWS bill with the design's cost estimate and its next-size-up table. Update the design and add a `CHANGELOG.md` entry for any change.
+  - _Requirements: 3.9, 3.11, 12.1, 12.3_

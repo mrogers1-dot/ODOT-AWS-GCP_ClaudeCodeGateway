@@ -24,6 +24,9 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- `tasks.md`, the implementation plan: 21 tasks in the design's apply order (bootstrap, network, DOT Netops routing, Development, Production), each written red/green/refactor, with blocked tasks naming their open question. It records four decisions the design left open: `terraform test` with mock providers and Pester 5 as the test tools; a targeted apply of an environment's foundation resources to give the network check and federation spikes their roles; scripted checks in a new `verify/` folder; and the settings keys `database.credential_generation`, `alerts.inspector_findings`, and the file `config/managed-settings.yaml`.
+- `check-task-coverage.ps1`, which fails if an acceptance criterion has no task, a task names a criterion that doesn't exist, or a task's requirement list uses a range. All 134 criteria are covered.
+- `check-question-refs.ps1` now also scans `tasks.md` and, once it exists, `docs/*.md`.
 - `config/validate.ps1` now rejects any `project.tags` keys other than `Project`, `Owner`, and `ManagedBy`. It caught the old `CostCenter` entry before that was removed. 22 values remain pending.
 - Requirements 5.14–5.16, 9.11, 9.12, and 11.10 for the Bedrock fallback (134 acceptance criteria), and design decision D11 with the upstream, task role permissions, egress host, alarm, failure modes, risks, verification, and a $0-when-idle cost line.
 - A `bedrock` block (`enabled`, `region`) in each environment's settings, `true` and `us-east-2` in both. `config/validate.ps1` rejects a missing block, a non-boolean `enabled`, and a non-US region. Tested with `eu-west-1`, `"yes"`, and a missing block (rejected) and with `true`/`us-east-2` and `false` (accepted).

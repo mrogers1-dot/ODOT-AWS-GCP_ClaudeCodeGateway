@@ -1,6 +1,9 @@
 # Checks that open-question references (G1, N3, U2, ...) across the project point at
 # questions that are still open in requirements.md.
 #
+# Checked files: requirements.md, design.md, tasks.md, README.md, config/settings.yaml,
+# diagrams/*.mmd, and docs/*.md once that folder exists.
+#
 # Open questions are the rows of the tables under "## Open questions" in requirements.md.
 # Lines that say a question was answered ("answer", "answers", "answered") are allowed to
 # name it. CHANGELOG.md is history and isn't checked.
@@ -31,9 +34,12 @@ if ($ExpectOpen) {
 $files = @(
   $reqPath,
   (Join-Path $PSScriptRoot 'design.md'),
+  (Join-Path $PSScriptRoot 'tasks.md'),
   (Join-Path $root 'README.md'),
   (Join-Path $root 'config\settings.yaml')
-) + @(Get-ChildItem (Join-Path $root 'diagrams') -Filter *.mmd | ForEach-Object { $_.FullName })
+) + @(Get-ChildItem (Join-Path $root 'diagrams') -Filter *.mmd | ForEach-Object { $_.FullName }) +
+  @(Get-ChildItem (Join-Path $root 'docs') -Filter *.md -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$files = @($files | Where-Object { Test-Path $_ })
 
 $stale = @()
 foreach ($file in $files) {

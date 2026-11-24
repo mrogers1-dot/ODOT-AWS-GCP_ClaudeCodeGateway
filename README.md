@@ -10,7 +10,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | - | - |
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
-| Implementation tasks | Not started |
+| Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
 | Build | Not started. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
 | Production go-live | Not scheduled |
 
@@ -51,8 +51,10 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
 │   ├── design.md                      Design, decisions D1–D11, costs, risks, verification
+│   ├── tasks.md                       Implementation plan, in apply order, each task red/green/refactor
 │   ├── check-ears.ps1                 Checks every acceptance criterion is in EARS form
-│   └── check-question-refs.ps1        Checks that open-question references point at open questions
+│   ├── check-question-refs.ps1        Checks that open-question references point at open questions
+│   └── check-task-coverage.ps1        Checks that every acceptance criterion has a task
 └── diagrams/
     ├── network-topology-option1.mmd   Diagram source (Mermaid)
     ├── network-topology-option1.pdf   Exported diagram
