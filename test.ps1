@@ -27,21 +27,26 @@ function Get-RelativePath([string] $Path) { [IO.Path]::GetRelativePath($root, $P
 
 # terraform test in every folder whose tests/ folder holds *.tftest.hcl files. A tests/
 # folder with only Pester files, such as infra/tests, isn't a Terraform root.
+# Terraform's working files for the tests go in .tools\terraform-test, shared by every
+# stack so the AWS provider is downloaded once per clone. The stacks' own .terraform
+# folders, which record their S3 backends once applied, aren't read, so the tests need no
+# AWS profile or sign-in (see infra/tests/TerraformTest.psm1).
+Import-Module (Join-Path $root 'infra\tests\TerraformTest.psm1') -Force
+$tfDataDir = Join-Path $root '.tools\terraform-test'
 $tfRoots = @(Get-ChildItem $root -Recurse -Directory -Filter tests |
   Where-Object { (Get-RelativePath $_.FullName) -notmatch $skip -and (Get-ChildItem $_.FullName -File -Filter *.tftest.hcl) } |
   ForEach-Object { $_.Parent.FullName } | Sort-Object -Unique)
 foreach ($dir in $tfRoots) {
   $name = Get-RelativePath $dir
   "== terraform test: $name"
-  # -backend=false: the stacks' S3 backends aren't needed, because tests use mock providers.
-  $init = terraform "-chdir=$dir" init -backend=false -input=false -no-color 2>&1
-  if ($LASTEXITCODE -ne 0) {
-    $init | ForEach-Object { "  $_" }
+  $result = Invoke-TerraformTest -Root $dir -DataDir $tfDataDir
+  if ($result.Failed -eq 'init') {
+    $result.Output | ForEach-Object { "  $_" }
     $failures.Add("terraform init: $name")
     continue
   }
-  terraform "-chdir=$dir" test -no-color
-  if ($LASTEXITCODE -ne 0) { $failures.Add("terraform test: $name") }
+  $result.Output | ForEach-Object { "$_" }
+  if ($result.Failed) { $failures.Add("terraform test: $name") }
 }
 
 # Every *.tests.ps1 file, with Pester.

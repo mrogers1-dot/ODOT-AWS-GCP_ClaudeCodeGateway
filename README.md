@@ -45,14 +45,14 @@ Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── GCP_SourceEmail_Document.txt       The original request
 ├── test.ps1                           Runs every test in the repository
 ├── .aws/config                        AWS CLI sign-in profile for this project (no credentials)
-├── .tools/                            Pester, saved once per clone; not committed
+├── .tools/                            Pester, saved once per clone, and the Terraform tests' working files; not committed
 ├── config/
 │   ├── settings.yaml                  Every non-secret setting, for all stacks and both environments
 │   ├── validate.ps1                   Checks settings.yaml and lists values still pending
 │   ├── validate.tests.ps1             Tests for validate.ps1
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── infra/                             Terraform: bootstrap, network, the gateway module, envs/dev, envs/prod
-│   └── tests/                         Checks across every stack (forbidden resources) and shared Pester helpers
+│   └── tests/                         Checks across every stack (forbidden resources), shared Pester helpers, and test.ps1's Terraform test runner
 ├── images/                            Container builds and the promotion script
 ├── docs/                              Handoffs to other teams, developer setup, runbook
 ├── verify/                            Scripted verification checks
@@ -181,7 +181,7 @@ Then run every test:
 .\test.ps1
 ```
 
-It runs `terraform test` in every folder with a `tests/` folder of `*.tftest.hcl` files, every `*.tests.ps1` file, and the three spec checks, and exits 1 if any fail. The Terraform tests use mock providers, so they need no AWS credentials. Run it after every change, along with `.\config\validate.ps1` when the settings change.
+It runs `terraform test` in every folder with a `tests/` folder of `*.tftest.hcl` files, every `*.tests.ps1` file, and the three spec checks, and exits 1 if any fail. The Terraform tests use mock providers, so they need no AWS credentials, profile, or sign-in. Terraform's working files for the tests go in `.tools\terraform-test`, not the stacks' own `.terraform` folders, which record each applied stack's S3 backend; the first run downloads the AWS provider there. Run it after every change, along with `.\config\validate.ps1` when the settings change.
 
 ### Regenerating the diagram
 

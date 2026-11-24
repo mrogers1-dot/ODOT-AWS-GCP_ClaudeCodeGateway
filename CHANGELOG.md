@@ -47,6 +47,10 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 - `docs/handoffs.tests.ps1`, 38 Pester tests. Each document must carry the values its readers act on, read from `config/settings.yaml` (with Terraform's YAML parser) and the requirements: the issuer, task role ARNs, pool and provider IDs, `roles/aiplatform.user`, redirect URIs, `offline_access`, and its open questions. Every issuer URL, role ARN, redirect URI, Google role, and pool ID in any `docs/handoff-*.md` must be an expected one; a planted wrong value of each kind was caught.
 - Checked against AWS's token claims documentation: for a role session, the token's `sub` is the role ARN, which the providers' attribute condition depends on.
 
+### Fixed
+
+- `test.ps1` failed on every applied stack unless `AWS_CONFIG_FILE` pointed at the repository's `.aws/config`. Once an operator sets a stack up with its S3 backend, its `.terraform` folder records the backend, and `terraform init -backend=false` still reads that record, which needs the backend's AWS profile. Setting `AWS_CONFIG_FILE` in `test.ps1` wouldn't have been enough: with the profile defined but no current sign-in, the same init still failed. `test.ps1` now runs each stack's Terraform tests through `Invoke-TerraformTest` (`infra/tests/TerraformTest.psm1`), which points `TF_DATA_DIR` at `.tools\terraform-test` for the run, so the tests need no AWS profile or sign-in and never touch an operator's `.terraform` folder. The folder is shared by every stack, so the AWS provider is downloaded once per clone, and `.gitignore` already excludes `.tools/`. `infra/tests/TerraformTest.tests.ps1` covers it with a stack whose backend record names an undefined profile; that test failed with the profile error before the change.
+
 ### Changed
 
 - `infra/bootstrap/tests/bootstrap.tests.ps1` now uses the shared helpers in `infra/tests/TerraformCode.psm1` to read `.tf` files and the settings file, instead of its own block parser and regular expressions over `settings.yaml`. Its checks are unchanged.
