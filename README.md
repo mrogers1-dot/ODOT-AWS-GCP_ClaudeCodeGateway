@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket |
 | Production go-live | Not scheduled |
 
 Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -152,7 +152,7 @@ aws sso login --profile dot-web-internal
 aws sts get-caller-identity --profile dot-web-internal
 ```
 
-The profile uses the `AdministratorAccess` permission set in `577881328002`. So far it has been used for read-only discovery and one change: turning on outbound identity federation on November 23, 2026.
+The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, and for applying the bootstrap stack on November 24, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
 
 ### Git on state workstations
 

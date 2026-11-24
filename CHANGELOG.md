@@ -6,13 +6,23 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ## 2026-11-24
 
+### Infrastructure
+
+- Task 4.3: the bootstrap stack was applied after plan review (1 imported, 13 added, 0 changed, 0 destroyed). The plan showed the outbound federation setting as an import with no changes. Inspector is now on for ECR, the registry uses `ENHANCED` scanning with one `CONTINUOUS_SCAN` rule for `claude-gateway*`, and the state bucket and both ECR repositories exist. The stack's state was then moved into `claude-gateway-tfstate-577881328002` under `claude-gateway/bootstrap.tfstate` with `terraform init -migrate-state`, and a plan against it shows no changes.
+
 ### Decided
+
+- Inspector's ECR rescan setting stays at its default for newly activated accounts: an image is monitored for 7 days after it's pushed and 7 days after it last runs in ECS (`DAYS_7`, `LAST_IN_USE_AT`). The design had said `LIFETIME`, which Terraform can't set. Running images stay monitored; an unused rollback image stops being rescanned after 7 days. The design's Container images section and the requirements' Image scanning entry were updated.
+- Requirement 8.11 now says what's rescanned: each image while Inspector monitors it, for 7 days after it's pushed and 7 days after it last runs, so running images stay monitored and unused stored images don't. Requirement 8.13 now also refuses promotion while the digest's scan isn't active, including after monitoring expires, because Inspector closes an expired image's findings and promotion would otherwise pass on them; such an image is rebuilt. The design's release process and task 9.1's tests follow. The criterion count is unchanged (134).
 
 - OIDC client secrets are handed over on an unrecorded call. The IdP administrators have no AWS access, and an environment's `oidc-client-secret` exists only after its first apply. So the administrator generates the client secret during the call and shows it once, and the operator enters it into Secrets Manager. Production gets a new client secret on its existing registration rather than a copy of the GCP build's, so either can be revoked without affecting the other. Development's registration is created now, without a secret. The design's IdP handoff and task 2 were updated.
 - The GCP handoff also asks who administers the IdP registrations (G9), and the IdP handoff goes to them once the GCP team names them.
 
 ### Added
 
+- Tasks 4.1 and 4.2: the bootstrap stack, `infra/bootstrap`. It reads `config/settings.yaml` and creates the state bucket `claude-gateway-tfstate-577881328002` (versioned, noncurrent versions kept 90 days, SSE-S3, Block Public Access, `BucketOwnerEnforced`, TLS-only policy, `prevent_destroy`); the ECR repositories `claude-gateway` and `claude-gateway-token-refresher` (immutable tags, AES256, lifecycle rules keeping 10 `prod-*` images and 20 others); Inspector for ECR with `ENHANCED` continuous scanning of `claude-gateway*`; and an `import` of the outbound federation setting, with `prevent_destroy`. Its provider refuses any account but `577881328002` (`allowed_account_ids`). Outputs: `state_bucket`, `repository_urls`, and `outbound_issuer_url`.
+- Bootstrap tests: `tests/bootstrap.tftest.hcl` (5 runs, mock AWS provider, no AWS calls) and `tests/bootstrap.tests.ps1` (5 Pester checks of the import block, `prevent_destroy`, the S3 backend, and the provider settings, which `terraform test` can't see). The backend check compares `backend.tf` with the settings file, because backend blocks can't read it. Each was seen to fail before the code it checks existed, and the bucket's `prevent_destroy` check was seen to fail with the setting removed.
+- The AWS provider is pinned to `~> 6.74`, the release tested (6.74.0), with its lock file committed.
 - Task 2's handoff documents, not yet sent:
   - `docs/handoff-gcp.md` for Luke and the GCP team: questions G1–G4, G8, and who administers the IdP registrations (G9), with reasons; the values table; the token's `iss`, `sub`, and `aud` claims; the `gcloud` commands; and the checks list.
   - `docs/handoff-idp.md` for the IdP administrators: confirm Production's redirect URI and report its assignment (G8), create Development's registration (G9), confirm refresh tokens for `offline_access`, and how client secrets are handed over.

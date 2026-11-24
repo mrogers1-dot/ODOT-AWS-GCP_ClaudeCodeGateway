@@ -60,26 +60,28 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Red:** `config/validate.ps1` lists the value as pending, and after the row is removed, `check-question-refs.ps1` lists every place that still names the question. **Green:** set the value and update each listed place; both checks pass, and `validate.ps1` lists one fewer pending value.
   - _Requirements: 10.6_
 
-- [ ] 4. Bootstrap stack (`infra/bootstrap`)
+- [x] 4. Bootstrap stack (`infra/bootstrap`)
 
-- [ ] 4.1 Tests for the bootstrap stack
+- [x] 4.1 Tests for the bootstrap stack
   - `infra/bootstrap/tests/bootstrap.tftest.hcl`, with a mock AWS provider, asserts:
     - State bucket `claude-gateway-tfstate-577881328002`: versioning on, noncurrent versions expire after 90 days, SSE-S3, all four Block Public Access settings, `BucketOwnerEnforced`, a bucket policy that denies `aws:SecureTransport = false`, and no `force_destroy`.
     - ECR repositories `claude-gateway` and `claude-gateway-token-refresher`: `IMMUTABLE` tags, `AES256`, and lifecycle rules keeping 10 `prod-*` images at priority 1 and 20 other images at priority 2.
     - Inspector enabled for `ECR`, and registry scanning `ENHANCED` with one `CONTINUOUS_SCAN` rule for `claude-gateway*`.
     - `aws_iam_outbound_web_identity_federation` is declared with an `import` block for `577881328002`.
     - Provider default tags are `project.tags` plus `Environment = shared` and `TerraformStack = bootstrap`.
+  - `terraform test` can't see import blocks, `lifecycle` settings, or provider arguments, so `infra/bootstrap/tests/bootstrap.tests.ps1` (Pester) reads them from the `.tf` files: one import of the federation setting with `id = local.account_id`, `prevent_destroy` on the federation setting and the state bucket, and one AWS provider using `local.default_tags`, the settings' region, and `allowed_account_ids`. Mock providers can't import, so the Terraform test overrides the federation resource with the account's issuer.
   - **Red:** run `terraform test` with no stack code; it fails.
   - _Requirements: 10.1, 3.2, 8.7, 8.9, 8.11_
 
-- [ ] 4.2 Write the bootstrap stack
-  - **Green:** `versions.tf` (Terraform ≥ 1.11, `aws ~> 6.x`), `main.tf`, and `outputs.tf` (state bucket, repository URLs, `outbound_issuer_url`), reading `config/settings.yaml`. The federation resource and the state bucket have `prevent_destroy = true`.
+- [x] 4.2 Write the bootstrap stack
+  - **Green:** `versions.tf` (Terraform ≥ 1.11, `aws ~> 6.74`, the release tested), `main.tf`, and `outputs.tf` (state bucket, repository URLs, `outbound_issuer_url`), reading `config/settings.yaml`. The federation resource and the state bucket have `prevent_destroy = true`.
   - **Refactor:** move repeated names into locals built from `project.name` and `aws.account_id`.
   - _Requirements: 10.1, 5.3, 8.11_
 
-- [ ] 4.3 Apply the bootstrap stack **(Operator)**
+- [x] 4.3 Apply the bootstrap stack **(Operator)**
   - **Red:** `aws inspector2 batch-get-account-status` shows ECR scanning off, and `aws ecr get-registry-scanning-configuration` shows `BASIC`.
-  - **Green:** apply with local state. The plan must show the federation setting as an import with no changes; stop if it shows any change. Then move the state to the bucket with `terraform init -migrate-state` (`use_lockfile = true`, key `claude-gateway/bootstrap.tfstate`) and delete the local copy. Both commands from the Red step now show Inspector on and `ENHANCED` scanning.
+  - **Green:** apply with local state. The plan must show the federation setting as an import with no changes; stop if it shows any change. Then add `backend.tf` (`use_lockfile = true`, key `claude-gateway/bootstrap.tfstate`), which `tests/bootstrap.tests.ps1` checks against the settings file, move the state to the bucket with `terraform init -migrate-state`, and delete the local copy. Both commands from the Red step now show Inspector on and `ENHANCED` scanning, and a plan against the bucket's state shows no changes.
+  - Done November 24, 2026. Inspector's ECR rescan setting was left at its default (7 days after push or last use), not set to `LIFETIME`; see the design's Container images section.
   - _Requirements: 10.1, 8.11_
 
 - [ ] 5. Network stack (`infra/network`)
@@ -166,7 +168,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
 - [ ] 9.1 Tests for the promotion script
   - `images/promote.tests.ps1` (Pester, with `aws` mocked) checks that the script:
-    - stops when Inspector hasn't finished scanning the digest;
+    - stops when Inspector hasn't finished scanning the digest, or no longer monitors it (scan status not `ACTIVE`, for example `INACTIVE` with reason `EXPIRED`);
     - stops and lists the findings when the digest has active Critical or High findings;
     - continues when each finding is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception with the finding ID, a reason, and an expiry date that hasn't passed;
     - stops when the exception is missing or expired;
