@@ -332,7 +332,7 @@ No subnet assigns public IP addresses. Subnets are named `claude-gateway-<tier>-
 
 All other names resolve through the VPC's Amazon-provided resolver.
 
-**Flow logs:** all accepted and rejected traffic, to CloudWatch Logs group `/vpc/claude-gateway/flow-logs`, retained 30 days, with CloudWatch Logs' default encryption. Flow logs belong to neither environment, so they don't use an environment key.
+**Flow logs:** all accepted and rejected traffic, to CloudWatch Logs group `/vpc/claude-gateway/flow-logs`, retained 30 days, with CloudWatch Logs' default encryption. Flow logs belong to neither environment, so they don't use an environment key. VPC Flow Logs delivers them through the role `claude-gateway-flow-logs`, which only flow logs in this account can assume (`aws:SourceAccount`, `aws:SourceArn`) and which can write only to that log group. It also has `logs:DescribeLogGroups`, which can't be limited to one log group.
 
 **Default security group:** managed by Terraform with no rules, so nothing that falls back to it can send or receive traffic. Default network ACLs stay at AWS defaults; security groups do the filtering.
 

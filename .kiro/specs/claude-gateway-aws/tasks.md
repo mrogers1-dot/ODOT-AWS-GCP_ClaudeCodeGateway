@@ -84,9 +84,9 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done November 24, 2026. Inspector's ECR rescan setting was left at its default (7 days after push or last use), not set to `LIFETIME`; see the design's Container images section.
   - _Requirements: 10.1, 8.11_
 
-- [ ] 5. Network stack (`infra/network`)
+- [x] 5. Network stack (`infra/network`)
 
-- [ ] 5.1 Tests for the network stack
+- [x] 5.1 Tests for the network stack
   - `infra/network/tests/network.tftest.hcl`, with a mock AWS provider, asserts:
     - VPC `10.231.230.0/23` with DNS resolution and DNS hostnames on and no IPv6 block.
     - Eight subnets, placed by AZ ID (`use2-az1`, `use2-az2`) with the CIDRs from `network.availability_zones`, none assigning public IPs.
@@ -94,21 +94,26 @@ The design leaves these open. Each is easy to change before the task that depend
     - The Transit Gateway attachment uses only the two Transit Gateway subnets, with DNS support on, appliance mode off, and both default route table arguments unset.
     - The S3 gateway endpoint policy allows only `s3:GetObject` on `arn:aws:s3:::prod-us-east-2-starport-layer-bucket/*`.
     - Two Resolver rule associations and one Route 53 Profile association.
-    - Flow logs for `ALL` traffic to `/vpc/claude-gateway/flow-logs`, retained 30 days.
+    - Flow logs for `ALL` traffic to `/vpc/claude-gateway/flow-logs`, retained 30 days, delivered by a role that only VPC Flow Logs in this account can assume and that can write only to that log group.
     - The default security group has no ingress or egress rules.
     - The outputs `vpc_id`, `vpc_cidr`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`, and `tgw_attachment_id` exist.
+  - `terraform test` can't see unset arguments, backend blocks, or provider arguments, so `infra/network/tests/network.tests.ps1` (Pester) reads them from the `.tf` files: both attachment default route table arguments unset, the S3 backend matching the settings file, one AWS provider using `local.default_tags`, the settings' region and profile, and `allowed_account_ids`, and no Netops ID written into the code.
   - `infra/tests/forbidden-resources.tests.ps1` (Pester) fails if any `.tf` file under `infra/` declares an internet gateway, NAT gateway, egress-only internet gateway, interface VPC endpoint, Transit Gateway route, route table, association, or propagation, a Transit Gateway, a managed prefix list resource, or a Resolver rule resource. Data sources and associations are allowed.
+    - It also rejects any other Transit Gateway resource, any VPC endpoint that isn't a gateway endpoint, and a Route 53 Profile or profile resource association, and checks that the one Transit Gateway VPC attachment is in the network stack (Requirements 10.3, 12.2).
+    - Its own cases plant each forbidden type, and each allowed one, in a temporary folder.
+  - The Pester tests share `infra/tests/TerraformCode.psm1`, which reads `.tf` files without comments, finds blocks, and reads the settings file with Terraform's YAML parser.
   - **Red:** the network tests fail with no stack code. For the Pester test, a sample `.tf` file with `aws_nat_gateway` in a temporary folder makes it fail.
   - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.8, 14.9, 14.10, 12.2, 10.3_
 
-- [ ] 5.2 Write the network stack
+- [x] 5.2 Write the network stack
   - **Green:** `backend.tf` (key `claude-gateway/network.tfstate`), `providers.tf` (default tags with `Environment = shared`, `TerraformStack = network`), `settings.tf`, `vpc.tf`, `tgw.tf`, `endpoints.tf`, `dns.tf`, `flow_logs.tf`, and `outputs.tf`. Netops resources are referenced by ID from `netops` in the settings file.
-  - **Refactor:** build the subnets and route table associations with one `for_each` over AZs and tiers.
+  - **Refactor:** build the subnets and route table associations with one `for_each` over AZs and tiers. Move `bootstrap.tests.ps1`'s block parser and settings reading into `infra/tests/TerraformCode.psm1`.
   - _Requirements: 14.11, 1.1, 8.9, 10.3_
 
-- [ ] 5.3 Apply the network stack **(Operator)**
+- [x] 5.3 Apply the network stack **(Operator)**
   - **Red:** `aws ec2 describe-vpcs --region us-east-2` returns no VPC.
   - **Green:** apply after reviewing the plan, which must show only this project's resources. The VPC exists, and the attachment `claude-gateway` shows `available` with no Transit Gateway route table association yet.
+  - Done November 24, 2026: 32 resources added. The VPC is `vpc-0ddd1300bbf50e43d` and the attachment is `tgw-attach-0f0dfd97dca1a604f`. Flow log delivery shows `SUCCESS`, and a plan against the stored state shows no changes.
   - _Requirements: 14.1, 14.6, 14.11_
 
 - [ ] 6. Send DOT Netops request N3 **(Operator. Blocked by N3 for completion)**

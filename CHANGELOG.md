@@ -8,6 +8,13 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Infrastructure
 
+- Task 5.3: the network stack was applied after plan review (32 added, 0 changed, 0 destroyed), with its state in `claude-gateway-tfstate-577881328002` under `claude-gateway/network.tfstate`. The VPC is `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment is `tgw-attach-0f0dfd97dca1a604f`, which the DOT Netops request (task 6) names. Checked with the AWS CLI afterward:
+  - The VPC is `10.231.230.0/23`, with no IPv6 block, and DNS resolution and hostnames on. It has no internet or NAT gateway.
+  - The attachment is `available` on the two Transit Gateway subnets (`10.231.230.224/28` in `use2-az1`, `10.231.231.224/28` in `use2-az2`), DNS support on, appliance mode off, and has no Transit Gateway route table association yet.
+  - The route tables match the design: app has `0.0.0.0/0` to the Transit Gateway and the S3 endpoint's route; load balancer has only `pl-0082be12f935f8c02` to the Transit Gateway; data and Transit Gateway have only the local route. The VPC's main route table, which no subnet uses, has only the local route.
+  - Flow logs are `ACTIVE` with delivery `SUCCESS`, and the log group has streams. Both Resolver rules and the Route 53 Profile show `COMPLETE`; the VPC also has AWS's automatic `rslvr-autodefined-rr-internet-resolver` association, which every VPC gets. The default security group has no rules.
+  - A plan against the stored state shows no changes.
+
 - Task 4.3: the bootstrap stack was applied after plan review (1 imported, 13 added, 0 changed, 0 destroyed). The plan showed the outbound federation setting as an import with no changes. Inspector is now on for ECR, the registry uses `ENHANCED` scanning with one `CONTINUOUS_SCAN` rule for `claude-gateway*`, and the state bucket and both ECR repositories exist. The stack's state was then moved into `claude-gateway-tfstate-577881328002` under `claude-gateway/bootstrap.tfstate` with `terraform init -migrate-state`, and a plan against it shows no changes.
 
 ### Decided
@@ -20,6 +27,16 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Tasks 5.1 and 5.2: the network stack, `infra/network`, not yet applied. It reads `config/settings.yaml` and creates the VPC `claude-gateway` (`10.231.230.0/23`, IPv4 only, DNS resolution and hostnames on); eight subnets, four tiers in each of `use2-az1` and `use2-az2`, placed by AZ ID, none assigning public IPs; one route table per tier, with inline routes so Terraform also removes routes added outside it (app: `0.0.0.0/0` to the Transit Gateway; load balancer: only the state network prefix list to the Transit Gateway; data and Transit Gateway: local only); the Transit Gateway attachment `claude-gateway` on the two Transit Gateway subnets, DNS support on, appliance mode off, default route table settings left to DOT Netops; the S3 gateway endpoint on the app route table, allowing only `s3:GetObject` on the ECR layer bucket; the two Resolver rule associations and the Route 53 Profile association; flow logs for all traffic to `/vpc/claude-gateway/flow-logs`, kept 30 days; and the default security group with no rules. Its state key is `claude-gateway/network.tfstate`, and its provider refuses any account but `577881328002`. Outputs: `vpc_id`, `vpc_cidr`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`, and `tgw_attachment_id`.
+
+- Flow logs reach CloudWatch Logs through a new role, `claude-gateway-flow-logs`, which the design hadn't named. Only VPC Flow Logs, for flow logs in this account, can assume it, and it can write only to the flow log group. The design's Network section now describes it.
+
+- Network tests: `infra/network/tests/network.tftest.hcl` (10 runs, mock AWS provider, no AWS calls) and `infra/network/tests/network.tests.ps1` (4 Pester checks of the backend, the provider block, the attachment's unset default route table arguments, and that no Netops ID is written into the code). The mock gives each subnet and route table its own ID, so the tests check which subnet uses which route table. The unset arguments are checked by Pester because a plan can't tell an unset computed argument from an unknown one; task 5.1 was updated to match.
+
+- `infra/tests/forbidden-resources.tests.ps1`: fails if any stack under `infra/` declares an internet, NAT, or egress-only internet gateway, a VPC endpoint other than a gateway endpoint, any Transit Gateway resource but the one VPC attachment, a prefix list or prefix list entry, a Resolver rule, or a Route 53 Profile or profile resource association. Data sources and associations are allowed. It also checks that the one attachment is in the network stack. 28 cases plant each forbidden type, and each allowed one, in a temporary folder.
+
+- Every new test was seen to fail before the code it checks existed, and a NAT gateway planted under `infra/` was caught. Four deliberate mistakes in the network stack were each caught: an internet route on the load balancer subnets, public IPs on subnets, the attachment in the app and load balancer subnets, and a default route table association on the attachment.
+
 - Tasks 4.1 and 4.2: the bootstrap stack, `infra/bootstrap`. It reads `config/settings.yaml` and creates the state bucket `claude-gateway-tfstate-577881328002` (versioned, noncurrent versions kept 90 days, SSE-S3, Block Public Access, `BucketOwnerEnforced`, TLS-only policy, `prevent_destroy`); the ECR repositories `claude-gateway` and `claude-gateway-token-refresher` (immutable tags, AES256, lifecycle rules keeping 10 `prod-*` images and 20 others); Inspector for ECR with `ENHANCED` continuous scanning of `claude-gateway*`; and an `import` of the outbound federation setting, with `prevent_destroy`. Its provider refuses any account but `577881328002` (`allowed_account_ids`). Outputs: `state_bucket`, `repository_urls`, and `outbound_issuer_url`.
 - Bootstrap tests: `tests/bootstrap.tftest.hcl` (5 runs, mock AWS provider, no AWS calls) and `tests/bootstrap.tests.ps1` (5 Pester checks of the import block, `prevent_destroy`, the S3 backend, and the provider settings, which `terraform test` can't see). The backend check compares `backend.tf` with the settings file, because backend blocks can't read it. Each was seen to fail before the code it checks existed, and the bucket's `prevent_destroy` check was seen to fail with the setting removed.
 - The AWS provider is pinned to `~> 6.74`, the release tested (6.74.0), with its lock file committed.
@@ -29,6 +46,10 @@ The project has no releases yet, so entries are grouped by date. Dates before No
   - Both are written for readers outside this project and ask that no secret be sent by email.
 - `docs/handoffs.tests.ps1`, 38 Pester tests. Each document must carry the values its readers act on, read from `config/settings.yaml` (with Terraform's YAML parser) and the requirements: the issuer, task role ARNs, pool and provider IDs, `roles/aiplatform.user`, redirect URIs, `offline_access`, and its open questions. Every issuer URL, role ARN, redirect URI, Google role, and pool ID in any `docs/handoff-*.md` must be an expected one; a planted wrong value of each kind was caught.
 - Checked against AWS's token claims documentation: for a role session, the token's `sub` is the role ARN, which the providers' attribute condition depends on.
+
+### Changed
+
+- `infra/bootstrap/tests/bootstrap.tests.ps1` now uses the shared helpers in `infra/tests/TerraformCode.psm1` to read `.tf` files and the settings file, instead of its own block parser and regular expressions over `settings.yaml`. Its checks are unchanged.
 
 ## 2026-11-23
 

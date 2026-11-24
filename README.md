@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it (task 6) |
 | Production go-live | Not scheduled |
 
 Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -52,6 +52,7 @@ Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 │   ├── validate.tests.ps1             Tests for validate.ps1
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── infra/                             Terraform: bootstrap, network, the gateway module, envs/dev, envs/prod
+│   └── tests/                         Checks across every stack (forbidden resources) and shared Pester helpers
 ├── images/                            Container builds and the promotion script
 ├── docs/                              Handoffs to other teams, developer setup, runbook
 ├── verify/                            Scripted verification checks
@@ -152,7 +153,7 @@ aws sso login --profile dot-web-internal
 aws sts get-caller-identity --profile dot-web-internal
 ```
 
-The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, and for applying the bootstrap stack on November 24, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
+The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, and for applying the bootstrap and network stacks on November 24, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
 
 ### Git on state workstations
 
