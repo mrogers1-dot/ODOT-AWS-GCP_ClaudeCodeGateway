@@ -120,6 +120,8 @@ The design leaves these open. Each is easy to change before the task that depend
   - Write `docs/handoff-netops.md` from the design's DOT Netops table, with the attachment ID from the network output `tgw_attachment_id` and the design's Egress table attached. Send it.
   - **Red:** a traceroute from the workstation to `10.231.230.10` stops at `10.16.3.2`, and `aws ec2 describe-transit-gateway-attachments` shows no association for the attachment.
   - **Green:** after Netops replies, the attachment shows an association, and the traceroute reaches AWS. Task 12 then confirms the full path.
+  - `docs/handoffs.tests.ps1` checks that the document carries the attachment ID (read from the requirements' Confirmed environment), the account, the VPC block, the attachment subnets, the Transit Gateway, the state network prefix list, N3, and every row of the design's Egress table, and that every attachment, Transit Gateway, VPC, and prefix list ID and every CIDR block in any handoff document is an expected one.
+  - Written November 24, 2026. The Red check was seen the same day: the traceroute stops at `10.16.3.2`, and the attachment `tgw-attach-0f0dfd97dca1a604f` is `available` with no association. Not yet sent.
   - _Requirements: 14.7, 5.2_
 
 ### Phase 2: Images and promotion (Parallel)

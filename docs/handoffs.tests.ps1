@@ -9,13 +9,8 @@ BeforeDiscovery {
   $root = Split-Path $PSScriptRoot -Parent
 
   # Reads settings.yaml with Terraform's YAML parser, the same one the stacks use.
-  $console = Join-Path ([IO.Path]::GetTempPath()) "handoffs-tests-$PID"
-  New-Item -ItemType Directory -Force $console | Out-Null
-  $path = (Join-Path $root 'config\settings.yaml') -replace '\\', '/'
-  $raw = "jsonencode(yamldecode(file(`"$path`")))" | terraform "-chdir=$console" console 2>&1
-  Remove-Item -Recurse -Force $console
-  if ($LASTEXITCODE -ne 0) { throw "terraform console couldn't read settings.yaml: $raw" }
-  $s = (($raw | Out-String).Trim() | ConvertFrom-Json) | ConvertFrom-Json
+  Import-Module (Join-Path $root 'infra\tests\TerraformCode.psm1') -Force
+  $s = Read-Settings
 
   # The account's outbound federation issuer, recorded once in the requirements.
   $req = Get-Content -Raw (Join-Path $root '.kiro\specs\claude-gateway-aws\requirements.md')
@@ -23,12 +18,25 @@ BeforeDiscovery {
   if ($issuers.Count -ne 1) { throw "requirements.md names $($issuers.Count) different issuer URLs; expected one." }
   $issuer = $issuers[0]
 
+  # The Transit Gateway attachment the network stack created, recorded in the requirements.
+  $attachments = @([regex]::Matches($req, '\btgw-attach-[0-9a-f]{8,}') | ForEach-Object Value | Sort-Object -Unique)
+  if ($attachments.Count -ne 1) { throw "requirements.md names $($attachments.Count) different Transit Gateway attachments; expected one." }
+  $attachment = $attachments[0]
+
   $envs = 'prod', 'dev'
   $roleArns = $envs | ForEach-Object { "arn:aws:iam::$($s.aws.account_id):role/$($s.project.name)-$_-task" }
   $providers = $envs | ForEach-Object { $s.environments.$_.gcp.workload_identity_provider_id }
   # The gateway's OIDC callback is <Public URL>/oauth/callback (Requirements 6.1 and 6.2).
   $redirects = $envs | ForEach-Object { "https://$($s.environments.$_.hostname)/oauth/callback" }
   $pool = $s.gcp.workload_identity_pool_id
+  $tgwSubnets = $s.network.availability_zones | ForEach-Object { $_.subnets.tgw }
+  $networkCidrs = @($s.network.vpc_cidr) + ($s.network.availability_zones | ForEach-Object { $_.cidr; $_.subnets.PSObject.Properties.Value })
+
+  # The design's Egress table goes to DOT Netops with the request, row for row.
+  $design = Get-Content -Raw (Join-Path $root '.kiro\specs\claude-gateway-aws\design.md')
+  $egress = [regex]::Match($design, '(?ms)^### Egress\r?\n(.*?)^#{2,3} ').Groups[1].Value
+  $egressRows = @($egress -split '\r?\n' | Where-Object { $_ -match '^\| ' -and $_ -notmatch '^\| (Host|-) \|' })
+  if ($egressRows.Count -eq 0) { throw "design.md's Egress section has no table rows." }
 
   # What each document must carry.
   function New-Expected([string] $Doc, [string] $Why, [string[]] $Values) {
@@ -44,6 +52,14 @@ BeforeDiscovery {
     New-Expected 'handoff-idp.md' 'a redirect URI' $redirects
     New-Expected 'handoff-idp.md' 'the refresh token scope' 'offline_access'
     New-Expected 'handoff-idp.md' 'an open question for the IdP administrators' 'G8', 'G9'
+    New-Expected 'handoff-netops.md' 'the attachment to associate and propagate' $attachment
+    New-Expected 'handoff-netops.md' 'the account that owns the attachment' $s.aws.account_id
+    New-Expected 'handoff-netops.md' 'the block to propagate' $s.network.vpc_cidr
+    New-Expected 'handoff-netops.md' 'an attachment subnet' $tgwSubnets
+    New-Expected 'handoff-netops.md' 'the Transit Gateway' $s.netops.transit_gateway_id
+    New-Expected 'handoff-netops.md' 'the state network prefix list the load balancer subnets route to the Transit Gateway' $s.netops.state_network_prefix_list_id
+    New-Expected 'handoff-netops.md' 'the request' 'N3'
+    New-Expected 'handoff-netops.md' 'a row of the design''s Egress table' $egressRows
   )
 
   # Every value of these kinds in any handoff document must be an allowed one, so a
@@ -57,6 +73,14 @@ BeforeDiscovery {
     @{ Kind = 'redirect URIs'; Pattern = "https://$q+/oauth/callback"; Allowed = @($redirects) }
     @{ Kind = 'Google roles'; Pattern = '\broles/[\w.]+'; Allowed = @('roles/aiplatform.user', 'roles/iam.workloadIdentityUser') }
     @{ Kind = 'pool IDs'; Pattern = "(?<=workloadIdentityPools/|--workload-identity-pool=)[^/\s``'`"]+"; Allowed = @($pool) }
+    # AWS IDs and address blocks: ours from the settings file, DOT Netops' from the
+    # requirements' confirmed environment.
+    @{ Kind = 'Transit Gateway attachment IDs'; Pattern = '\btgw-attach-[0-9a-f]{8,}'; Allowed = @($attachment) }
+    @{ Kind = 'Transit Gateway IDs'; Pattern = '\btgw-(?!attach-)[0-9a-f]{8,}'; Allowed = @($s.netops.transit_gateway_id) }
+    @{ Kind = 'VPC IDs'; Pattern = '\bvpc-[0-9a-f]{8,}'; Allowed = @([regex]::Matches($req, '\bvpc-[0-9a-f]{8,}') | ForEach-Object Value) }
+    @{ Kind = 'prefix list IDs'; Pattern = '\bpl-[0-9a-f]{8,}'; Allowed = @([regex]::Matches($req, '\bpl-[0-9a-f]{8,}') | ForEach-Object Value) }
+    @{ Kind = 'CIDR blocks'; Pattern = '\b\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}\b'
+      Allowed = $networkCidrs + ([regex]::Matches($req, '\b\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}\b') | ForEach-Object Value) }
   )
   $docChecks = foreach ($doc in Get-ChildItem $PSScriptRoot -Filter 'handoff-*.md') {
     foreach ($k in $kinds) { $k + @{ Doc = $doc.Name } }
