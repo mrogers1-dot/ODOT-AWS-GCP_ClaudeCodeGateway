@@ -20,7 +20,7 @@ This plan turns the design into ordered, checkable steps. It builds the shared f
 
 The design leaves these open. Each is easy to change before the task that depends on it starts.
 
-1. **Test tools.** Terraform code is tested with `terraform test` and mock providers, which run `plan` only, make no AWS calls, and need no credentials. PowerShell scripts are tested with Pester 5; the workstation has Pester 3.4.0, so task 1.1 installs 5 for the current user. The token-refresher scripts are tested inside their own image with a stub `aws` command. Test files sit next to what they test (`tests/` folders for Terraform, `*.tests.ps1` files for scripts), an addition to the design's layout.
+1. **Test tools.** Terraform code is tested with `terraform test` and mock providers, which run `plan` only, make no AWS calls, and need no credentials. PowerShell scripts are tested with Pester 6.2.0, the current release. The workstation has Pester 3.4.0, and its CurrentUser module folder is on a network share, so task 1.1 saves Pester into `.tools/Modules` in the repository, which `.gitignore` excludes, and `test.ps1` loads it from there. Each clone saves it once. The token-refresher scripts are tested inside their own image with a stub `aws` command. Test files sit next to what they test (`tests/` folders for Terraform, `*.tests.ps1` files for scripts), an addition to the design's layout.
 2. **Where the early checks get their roles.** The network check (verification step 1) needs an ECS cluster, an execution role, a log group, and security groups before Development's full stack exists. The federation spikes (step 3) also need the environment's task role. Both get them from a targeted apply (`terraform apply -target=...`) of the environment stack:
    - The network check targets only Development's KMS key, log group, security groups, execution role, and ECS cluster. None of these needs a GCP or IdP value, so the check waits only on N3. Targeting the execution role also creates the environment's three secrets, because its policy names them; the OIDC client secret stays empty until task 14.
    - Each spike adds its environment's task role, whose policy needs the Google audience and so the GCP project number (G1, G8).
@@ -34,16 +34,16 @@ The design leaves these open. Each is easy to change before the task that depend
 
 ### Phase 1: Shared foundations (start now)
 
-- [ ] 1. Prepare the repository and test tools
+- [x] 1. Prepare the repository and test tools
 
-- [ ] 1.1 Create the layout and a single test runner
-  - Create `infra/`, `images/`, `docs/`, and `verify/` with the files the design's Terraform layout lists, empty for now.
-  - Install Pester 5 for the current user: `Install-Module Pester -Scope CurrentUser -MinimumVersion 5.0 -SkipPublisherCheck`.
-  - Write `test.ps1` at the repository root. It runs `terraform test` in every folder that has a `tests/` folder, every `*.tests.ps1` file, and the three spec checks, and exits non-zero if any fail.
+- [x] 1.1 Create the layout and a single test runner
+  - Create `infra/`, `images/`, `docs/`, and `verify/` with the files the design's Terraform layout lists, empty for now. `verify/` has a `.gitkeep`, because the layout lists no files for it.
+  - Save Pester 6.2.0 into the repository: `Save-Module Pester -RequiredVersion 6.2.0 -Path .tools\Modules -Repository PSGallery`. `.gitignore` excludes `.tools/`.
+  - Write `test.ps1` at the repository root. It runs `terraform test` in every folder whose `tests/` folder holds `*.tftest.hcl` files, every `*.tests.ps1` file, and the three spec checks, and exits non-zero if any fail.
   - **Red:** add a deliberately failing sample test; `test.ps1` exits 1. **Green:** remove it; `test.ps1` exits 0. **Refactor:** none expected.
   - _Requirements: 10.1_
 
-- [ ] 1.2 Pin `config/validate.ps1`'s current behavior with tests
+- [x] 1.2 Pin `config/validate.ps1`'s current behavior with tests
   - `config/validate.tests.ps1` runs the script against copies of `settings.yaml` in a temporary folder. The real file passes. Each of these fails: a secret-like key, Production at 1 task, Production Single-AZ, `vertex_region: global`, a model older than 4.7, a default model missing from `allowed`, a non-US Bedrock region, and a `CostCenter` tag.
   - These tests pass from the start. They protect the later edits to the script in tasks 10.1 and 11.
   - **Red:** before writing each case, break the fixture the other way (for example, a valid region) and confirm the test fails. **Green:** restore the case. **Refactor:** share fixture setup between cases.

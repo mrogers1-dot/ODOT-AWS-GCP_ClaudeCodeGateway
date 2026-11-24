@@ -7,6 +7,9 @@
 .aws/sso/
 .aws/cli/
 
+# Test tools saved per clone (Pester; see test.ps1)
+.tools/
+
 # Working file written by diagrams/export-pdf.ps1
 diagrams/*.html
 

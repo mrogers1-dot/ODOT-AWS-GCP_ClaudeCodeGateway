@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Not started. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. The only change in AWS so far is the account's outbound identity federation setting, turned on November 23, 2026, which the bootstrap stack will import |
 | Production go-live | Not scheduled |
 
 Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -43,11 +43,18 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── README.md                          This file
 ├── CHANGELOG.md                       Dated record of every change and decision
 ├── GCP_SourceEmail_Document.txt       The original request
+├── test.ps1                           Runs every test in the repository
 ├── .aws/config                        AWS CLI sign-in profile for this project (no credentials)
+├── .tools/                            Pester, saved once per clone; not committed
 ├── config/
 │   ├── settings.yaml                  Every non-secret setting, for all stacks and both environments
 │   ├── validate.ps1                   Checks settings.yaml and lists values still pending
+│   ├── validate.tests.ps1             Tests for validate.ps1
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
+├── infra/                             Terraform: bootstrap, network, the gateway module, envs/dev, envs/prod
+├── images/                            Container builds and the promotion script
+├── docs/                              Handoffs to other teams, developer setup, runbook
+├── verify/                            Scripted verification checks
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
 │   ├── design.md                      Design, decisions D1–D11, costs, risks, verification
@@ -62,7 +69,7 @@ Last updated November 23, 2026. Every change is recorded in [CHANGELOG.md](CHANG
     └── export-pdf.ps1                 Regenerates the PDF and PNG
 ```
 
-The design plans `infra/` (Terraform), `images/` (container builds), and `docs/` (handoffs and runbook) folders. They'll be added when implementation starts.
+The files under `infra/`, `images/`, and `docs/` follow the design's Terraform layout. Most are still empty; the tasks fill them in.
 
 ## Key decisions
 
@@ -158,6 +165,22 @@ git config http.sslBackend schannel
 ```
 
 The last command saves the setting for this clone only.
+
+### Running the tests
+
+The tests use Pester 6.2.0, saved inside the repository rather than installed for your user, because Windows ships Pester 3.4.0 and state workstations keep the user module folder on a network share. Save it once per clone:
+
+```powershell
+Save-Module Pester -RequiredVersion 6.2.0 -Path .tools\Modules -Repository PSGallery
+```
+
+Then run every test:
+
+```powershell
+.\test.ps1
+```
+
+It runs `terraform test` in every folder with a `tests/` folder of `*.tftest.hcl` files, every `*.tests.ps1` file, and the three spec checks, and exits 1 if any fail. The Terraform tests use mock providers, so they need no AWS credentials. Run it after every change, along with `.\config\validate.ps1` when the settings change.
 
 ### Regenerating the diagram
 

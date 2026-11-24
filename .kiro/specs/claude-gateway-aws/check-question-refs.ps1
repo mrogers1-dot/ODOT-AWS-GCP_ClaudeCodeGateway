@@ -43,7 +43,8 @@ $files = @($files | Where-Object { Test-Path $_ })
 
 $stale = @()
 foreach ($file in $files) {
-  $lines = Get-Content -Encoding utf8 $file
+  # @() keeps a one-line file an array, so $lines[$i] is a line and not a character.
+  $lines = @(Get-Content -Encoding utf8 $file)
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $line = $lines[$i]
     if ($file -eq $reqPath -and $i -ge $openStart -and $line -match '^\| [GNU]\d+ \|') { continue }
