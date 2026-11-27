@@ -4,9 +4,47 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-11-27
+
+### Infrastructure
+
+- Task 7.3: the token-refresher image was built and pushed with `images/token-refresher/build.ps1` as `claude-gateway-token-refresher:2.41.1-20261127-1`, digest `sha256:edcf1004cedeabe0ddd1d030f6db029015dcde62bc4b3ea2720d1f957bb98b70`. ECR holds it as one OCI image manifest, with no attestation manifests. Inspector's coverage shows the digest `ACTIVE` (`SUCCESSFUL`), scanned 27 seconds after the push, and it has no findings. The digest is set in `environments.dev.gateway.refresher_image_digest`, and `config/validate.ps1` passes with 20 values pending.
+
+### Added
+
+- Tasks 7.1 and 7.2: the token-refresher image, `images/token-refresher`, not yet built or pushed. It's `public.ecr.aws/aws-cli/aws-cli:2.41.1` plus three scripts, installed as the commands the task definition names:
+  - `write-config` writes `/run/gateway/gateway.yaml` from `GATEWAY_YAML` and `/run/gcp/credentials.json` from `GCP_CREDENTIALS_JSON`, byte for byte and mode 0640, and fails without writing anything if either is unset or empty.
+  - `refresh` asks STS for a 3600-second RS256 token for `GCP_TOKEN_AUDIENCE` every 900 s, writes it through `token.tmp` and a rename, retries after 60 s, and stops a call after 60 s. Each failure logs `TOKEN_REFRESH_FAILED` with the reason and keeps the current token. It never logs the token, refuses to start without an audience, and exits 0 at once on SIGTERM.
+  - `healthcheck` passes while the token is non-empty and under 1800 s old.
+  - They share their paths and intervals through `common.sh`. The image runs as UID 65532 and creates `/run/gateway` and `/run/gcp` owned by it, and installs no packages.
+- `images/token-refresher/build.ps1`: refuses a missing or unpinned `images.aws_cli_image_tag` before calling Docker or AWS, then builds one `linux/amd64` manifest with no attestations, pushes it with the next free `2.41.1-<yyyymmdd>-<n>` tag, and prints the digest. `images/ImageTags.psm1` numbers the tags, for reuse by the gateway build and `promote.ps1`.
+- Tests: `images/token-refresher/token-refresher.tests.ps1` (28 tests) builds the image and runs each script in a container with a read-only root filesystem and task-like volumes, with a stub `aws` command. `images/token-refresher/build.tests.ps1` (6) and `images/ImageTags.tests.ps1` (3) need no Docker or AWS. The image tests failed first with no base image tag, then each script test failed for its own reason while the scripts were empty. After Green, eight deliberate mistakes in the scripts and three in the build and tag code were each caught. A fourth, comparing tag numbers as text, changed nothing, because `Measure-Object` already compares numeric text as numbers.
+- `.gitattributes` keeps `*.sh` files LF in every checkout, because Git on Windows (`core.autocrlf`) would otherwise give them CR line endings that break them in the image. A test checks the attribute and the files.
+
+### Fixed
+
+- The first real run of `images/token-refresher/build.ps1` failed at `docker login` with "error storing credentials ... The stub received bad data." The ECR password is 3,068 characters, 6,136 bytes as Windows stores it, and Windows Credential Manager holds at most 2,560, so Docker Desktop's credential store (`credsStore: desktop`) can't save it. A temporary Docker config with no `credsStore` wasn't enough on its own: Docker on Windows then falls back to `docker-credential-wincred`, which is on PATH in Docker Desktop's `resources\bin` folder, and failed the same way.
+  - `build.ps1` now signs in and pushes with a temporary Docker config that has no credential store, with every folder that holds a `docker-credential-*` helper left off PATH, and with `DOCKER_HOST` set to the current context's engine, because a new config has none of Docker Desktop's contexts. The password stays in that config's `config.json` until the build ends, when the folder is deleted, whether the build succeeds or fails, and `DOCKER_CONFIG`, `DOCKER_HOST`, and PATH are restored. The user's own Docker config isn't changed.
+  - Three tests in `images/token-refresher/build.tests.ps1` cover it, with `docker` and `aws` stubbed and the real tools unreachable: the temporary config has no credential store and is deleted afterward, no credential helper is on PATH during the login and push, and a failed push still deletes the config and restores the variables. Each failed before its change; the last one failed with the cleanup moved out of the `finally` block.
+  - Checked by hand the same way, without pushing: `docker login` to the ECR registry succeeded, the login could read the repository, `buildx` built the image, and the folder was removed.
+- Every build of the token-refresher image warned `InvalidDefaultArgInFrom`, because `AWS_CLI_IMAGE_TAG` has no default. It has none on purpose: `config/settings.yaml` is its only source, and `build.ps1` and the tests always pass it. The `Dockerfile` now skips that check with a `# check=skip=InvalidDefaultArgInFrom` directive, and a new image test runs `docker build --check`, which failed with the warning before the change. The change is to comments only, so the pushed image didn't need rebuilding.
+
+### Changed
+
+- `test.ps1` lists skipped tests by block. The image tests skip themselves when no Docker engine is running, so a run without Docker passes but shows `SKIPPED 22 tests`.
+- `Read-Settings` in `infra/tests/TerraformCode.psm1` takes an optional `-Path`, so `build.ps1` can be tested on a copy of the settings file.
+
+### Decided
+
+- The token-refresher base image is `public.ecr.aws/aws-cli/aws-cli:2.41.1` (`images.aws_cli_image_tag`), the release on the admin workstation, which has `sts get-web-identity-token`. One fewer settings value is pending (21).
+- All three containers run as UID 65532, distroless's `nonroot` user, so a gateway image on `gcr.io/distroless/cc-debian12:nonroot` matches without changes. It's the `UID` build argument if Luke's gateway image uses another. The design's ECS section now names it.
+- The image tests run with `test.ps1` and are skipped, with a listing, when Docker isn't running, rather than kept in a separate script that's easy to forget. Task 7.1 names the test file `token-refresher.tests.ps1` instead of `test.ps1` for this reason.
+
 ## 2026-11-24
 
 ### Infrastructure
+
+- Task 6: `docs/handoff-netops.md` (request N3) was sent to DOT Netops by email. Task 6 completes when the attachment shows a route table association and a traceroute to `10.231.230.10` reaches AWS.
 
 - Task 5.3: the network stack was applied after plan review (32 added, 0 changed, 0 destroyed), with its state in `claude-gateway-tfstate-577881328002` under `claude-gateway/network.tfstate`. The VPC is `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment is `tgw-attach-0f0dfd97dca1a604f`, which the DOT Netops request (task 6) names. Checked with the AWS CLI afterward:
   - The VPC is `10.231.230.0/23`, with no IPv6 block, and DNS resolution and hostnames on. It has no internet or NAT gateway.

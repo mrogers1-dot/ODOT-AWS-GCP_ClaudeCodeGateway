@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it. Task 6's request to them, [`docs/handoff-netops.md`](docs/handoff-netops.md), was written on November 24, 2026 and waits to be sent |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it. Task 6's request to them, [`docs/handoff-netops.md`](docs/handoff-netops.md), was sent on November 24, 2026. Task 7's token-refresher image (`images/token-refresher`) was built and pushed on November 27, 2026 as `claude-gateway-token-refresher:2.41.1-20261127-1`, and Inspector scanned it with no findings |
 | Production go-live | Not scheduled |
 
 Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -53,7 +53,10 @@ Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
 ├── infra/                             Terraform: bootstrap, network, the gateway module, envs/dev, envs/prod
 │   └── tests/                         Checks across every stack (forbidden resources), shared Pester helpers, and test.ps1's Terraform test runner
+├── .gitattributes                     Keeps shell scripts LF, which the Linux images need
 ├── images/                            Container builds and the promotion script
+│   ├── ImageTags.psm1                 Numbers image tags for the build and promotion scripts
+│   └── token-refresher/               The token-refresher image, its build.ps1, and its tests
 ├── docs/                              Handoffs to other teams, developer setup, runbook
 ├── verify/                            Scripted verification checks
 ├── .kiro/specs/claude-gateway-aws/
@@ -106,7 +109,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | Owner | Items |
 | - | - |
 | GCP team (with Luke) | G1–G4, G8, and G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation, and G7 by assuming Google's published default quotas |
-| DOT Netops | N3: one request, [`docs/handoff-netops.md`](docs/handoff-netops.md), ready to send now that the network is built: associate and propagate the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f`, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
+| DOT Netops | N3: one request, [`docs/handoff-netops.md`](docs/handoff-netops.md), sent on November 24, 2026 and waiting for a reply: associate and propagate the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f`, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
 | Project owner | None. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
 | Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
 
@@ -182,6 +185,8 @@ Then run every test:
 ```
 
 It runs `terraform test` in every folder with a `tests/` folder of `*.tftest.hcl` files, every `*.tests.ps1` file, and the three spec checks, and exits 1 if any fail. The Terraform tests use mock providers, so they need no AWS credentials, profile, or sign-in. Terraform's working files for the tests go in `.tools\terraform-test`, not the stacks' own `.terraform` folders, which record each applied stack's S3 backend; the first run downloads the AWS provider there. Run it after every change, along with `.\config\validate.ps1` when the settings change.
+
+The image tests build the images and run their scripts in containers, so they need Docker Desktop running. Without it they're skipped, not failed, and `test.ps1` lists them under `SKIPPED`. Start Docker Desktop and run the tests again before committing a change under `images/`.
 
 ### Regenerating the diagram
 

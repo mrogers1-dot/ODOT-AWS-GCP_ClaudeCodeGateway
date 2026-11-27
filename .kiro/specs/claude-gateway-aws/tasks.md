@@ -121,31 +121,36 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Red:** a traceroute from the workstation to `10.231.230.10` stops at `10.16.3.2`, and `aws ec2 describe-transit-gateway-attachments` shows no association for the attachment.
   - **Green:** after Netops replies, the attachment shows an association, and the traceroute reaches AWS. Task 12 then confirms the full path.
   - `docs/handoffs.tests.ps1` checks that the document carries the attachment ID (read from the requirements' Confirmed environment), the account, the VPC block, the attachment subnets, the Transit Gateway, the state network prefix list, N3, and every row of the design's Egress table, and that every attachment, Transit Gateway, VPC, and prefix list ID and every CIDR block in any handoff document is an expected one.
-  - Written November 24, 2026. The Red check was seen the same day: the traceroute stops at `10.16.3.2`, and the attachment `tgw-attach-0f0dfd97dca1a604f` is `available` with no association. Not yet sent.
+  - Written November 24, 2026. The Red check was seen the same day: the traceroute stops at `10.16.3.2`, and the attachment `tgw-attach-0f0dfd97dca1a604f` is `available` with no association. Sent to DOT Netops by email on November 24, 2026; waiting for their reply.
   - _Requirements: 14.7, 5.2_
 
 ### Phase 2: Images and promotion (Parallel)
 
-- [ ] 7. Token-refresher image (`images/token-refresher`)
+- [x] 7. Token-refresher image (`images/token-refresher`)
 
-- [ ] 7.1 Tests for the token-refresher scripts
-  - `images/token-refresher/test.ps1` builds the image and runs shell tests inside it with a stub `aws` on `PATH`. Sleep intervals come from environment variables so tests run in seconds; the defaults stay 900 s and 60 s. The tests check:
+- [x] 7.1 Tests for the token-refresher scripts
+  - `images/token-refresher/token-refresher.tests.ps1` (Pester) builds the image and runs the scripts inside it with a stub `aws` on `PATH`, each container on a read-only root filesystem with `/run/gateway` and `/run/gcp` on volumes, as ECS runs them. It's named `*.tests.ps1` so `test.ps1` runs it; without a running Docker engine its image tests are skipped, and `test.ps1` lists them as skipped. Sleep intervals come from environment variables so tests run in seconds; the defaults stay 900 s and 60 s. The tests check:
     - `write-config.sh` writes `/run/gateway/gateway.yaml` from `GATEWAY_YAML` and `/run/gcp/credentials.json` from `GCP_CREDENTIALS_JSON`, each with mode 0640, and exits 0.
     - `refresh-token.sh` calls `aws sts get-web-identity-token` with `--region us-east-2`, the regional endpoint, `--audience "$GCP_TOKEN_AUDIENCE"`, `--signing-algorithm RS256`, and `--duration-seconds 3600`. It writes `token.tmp` and then renames it to `token`, so a reader never sees a partial file.
     - On a failed call, it logs `TOKEN_REFRESH_FAILED` and retries after the retry interval. A call that hangs is stopped after 60 s.
     - `healthcheck.sh` exits 0 when the token is non-empty and under 1800 s old, and non-zero when it's missing, empty, or older.
     - The image runs as a non-root UID, and `/run/gateway` and `/run/gcp` are owned by that UID.
+    - Also: `write-config` writes the text byte for byte, leaving `${...}` references for the gateway, and writes nothing when either variable is unset or empty; `refresh` keeps the current token when a call fails or returns nothing, never logs the token, refuses to start without `GCP_TOKEN_AUDIENCE`, and exits 0 within seconds on SIGTERM as process 1; the scripts have LF line endings in Git; and the `Dockerfile` installs no packages.
   - **Red:** the tests fail with no scripts.
+  - Done November 27, 2026. The tests failed first with no base image tag, then, with the `Dockerfile` written, each script test failed for its own reason while the scripts were empty. After Green, eight deliberate mistakes in the scripts were each caught.
   - _Requirements: 5.3, 5.6, 5.7, 8.8_
 
-- [ ] 7.2 Write the token-refresher image
+- [x] 7.2 Write the token-refresher image
   - **Green:** a `Dockerfile` on `public.ecr.aws/aws-cli/aws-cli:<images.aws_cli_image_tag>`, the three scripts, and `build.ps1`. Choose a pinned 2.x tag that includes `sts get-web-identity-token` and record it in the settings file. `build.ps1` refuses to run while the tag is `null`, builds `linux/amd64`, pushes with a `<version>-<yyyymmdd>-<n>` tag, and prints the digest. The image installs no language packages; a comment in the `Dockerfile` says any future install goes through `sfw.dot.state.oh.us`.
   - **Refactor:** share the token path and intervals between scripts through one sourced file.
+  - Done November 27, 2026. The tag is `2.41.1`, and the image runs as UID 65532, distroless's `nonroot` user, so a distroless gateway image matches; it's a build argument if Luke's image uses another. The scripts are installed as the commands `write-config`, `refresh`, and `healthcheck`, and share `common.sh`. `.gitattributes` keeps `*.sh` files LF in every checkout.
+  - `build.ps1` also refuses any tag that isn't `2.<minor>.<patch>`, and checks the settings before it calls Docker or AWS; `images/token-refresher/build.tests.ps1` covers both refusals. The ECR password is too long for Windows Credential Manager, so `build.ps1` signs in and pushes with a temporary Docker config that has no credential store and no credential helper on PATH, and deletes it when the build ends (see `CHANGELOG.md`, November 27, 2026). It pushes one `linux/amd64` manifest with no provenance or SBOM attestations, so the digest ECS runs is the one Inspector scans. The next free `<n>` comes from `Get-NextImageTag` in `images/ImageTags.psm1` (tested by `images/ImageTags.tests.ps1`), which task 9's `prod-<yyyymmdd>-<n>` tags can reuse.
   - _Requirements: 8.8, 8.14, 13.4_
 
-- [ ] 7.3 Build and push the token-refresher image **(Operator)**
+- [x] 7.3 Build and push the token-refresher image **(Operator)**
   - **Red:** `aws ecr describe-images --repository-name claude-gateway-token-refresher` lists nothing.
   - **Green:** run `build.ps1`, set the digest in `environments.dev.gateway.refresher_image_digest`, and run `config/validate.ps1`. Inspector shows a completed scan for the digest.
+  - Done November 27, 2026: `2.41.1-20261127-1`, digest `sha256:edcf1004cedeabe0ddd1d030f6db029015dcde62bc4b3ea2720d1f957bb98b70`, one OCI image manifest. Inspector's coverage shows it `ACTIVE` (`SUCCESSFUL`), scanned 27 seconds after the push, with no findings.
   - _Requirements: 13.4_
 
 - [ ] 8. Gateway image (`images/gateway`) **(Blocked by G8: Luke's Dockerfile and pinned Claude Code version)**

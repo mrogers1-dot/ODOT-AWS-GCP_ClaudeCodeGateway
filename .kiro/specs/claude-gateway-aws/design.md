@@ -425,7 +425,7 @@ Gateway container settings:
 - `readonlyRootFilesystem = true`, non-root `user`, `stopTimeout = 30`
 - Logs: `awslogs` driver to `/ecs/claude-gateway-<env>`, stream prefixes `gateway` and `token-refresher`
 
-All three containers run as the same non-root UID. On Fargate, a bind-mount volume takes the ownership of the matching directory in the first image that mounts it, so the token-refresher image creates `/run/gateway` and `/run/gcp` owned by that UID. The first spike task confirms this.
+All three containers run as the same non-root UID, 65532, distroless's `nonroot` user. On Fargate, a bind-mount volume takes the ownership of the matching directory in the first image that mounts it, so the token-refresher image creates `/run/gateway` and `/run/gcp` owned by that UID. The first spike task confirms this.
 
 ### Container images
 
@@ -445,6 +445,7 @@ Shared by both environments.
 - `write-config.sh`: writes the two files with mode 0640, then exits.
 - `refresh-token.sh`: in a loop, runs `aws sts get-web-identity-token --region us-east-2 --endpoint-url https://sts.us-east-2.amazonaws.com --audience "$GCP_TOKEN_AUDIENCE" --signing-algorithm RS256 --duration-seconds 3600 --query WebIdentityToken --output text`. It writes to `token.tmp`, then renames it to `token` atomically. It sleeps 900 s after a success, retries after 60 s on failure, and logs `TOKEN_REFRESH_FAILED` on each failure.
 - `healthcheck.sh`: exits 0 if `/run/gcp/token` is non-empty and less than 1800 s old.
+- The image installs the scripts as the commands `write-config`, `refresh`, and `healthcheck`, which the task definition names, and they share their paths and intervals through `common.sh`. The base image's `aws` entrypoint is cleared, and the default command is `refresh`. `refresh` handles SIGTERM and exits 0, so ECS stops it at once and the restart policy doesn't restart it.
 
 **ECR repositories** (shared, created by the bootstrap stack): `claude-gateway` and `claude-gateway-token-refresher`. Settings:
 
@@ -746,7 +747,7 @@ config/
   validate/main.tf  # the Terraform checks validate.ps1 runs
 images/
   gateway/          Dockerfile  build.ps1
-  token-refresher/  Dockerfile  write-config.sh  refresh-token.sh  healthcheck.sh  build.ps1
+  token-refresher/  Dockerfile  write-config.sh  refresh-token.sh  healthcheck.sh  common.sh  build.ps1
   promote.ps1       # checks Inspector findings, then adds the prod-* tag to a tested digest
 docs/
   handoff-gcp.md  handoff-idp.md  handoff-dns.md  handoff-netops.md

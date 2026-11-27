@@ -27,9 +27,10 @@ function Get-TerraformBlock([Parameter(Mandatory)] [AllowEmptyString()] [string]
   }
 }
 
-# Reads config/settings.yaml with Terraform's YAML parser, the same one the stacks use.
-function Read-Settings {
-  $path = (Resolve-Path (Join-Path $PSScriptRoot '..\..\config\settings.yaml')).Path -replace '\\', '/'
+# Reads config/settings.yaml, or the copy at $Path, with Terraform's YAML parser, the same
+# one the stacks use.
+function Read-Settings([string] $Path = (Join-Path $PSScriptRoot '..\..\config\settings.yaml')) {
+  $path = (Resolve-Path $Path).Path -replace '\\', '/'
   $console = Join-Path ([IO.Path]::GetTempPath()) "read-settings-$PID-$([guid]::NewGuid().ToString('N'))"
   New-Item -ItemType Directory -Force $console | Out-Null
   try {

@@ -66,6 +66,12 @@ if ($testFiles.Count -eq 0) {
     $config.Run.Path = [string[]] $testFiles.FullName
     $config.Run.PassThru = $true
     $result = Invoke-Pester -Configuration $config
+    # Skipped tests don't fail the run, but they're listed so they can't go unnoticed. The
+    # image tests skip themselves when no Docker engine is running.
+    if ($result.SkippedCount -gt 0) {
+      "SKIPPED $($result.SkippedCount) tests, which didn't run:"
+      $result.Skipped | Group-Object { $_.Block.Name } | ForEach-Object { "  $($_.Count) in '$($_.Name)'" }
+    }
     # A file that fails to load counts as a failed file with no failed tests.
     if ($result.Result -ne 'Passed') {
       $failures.Add("Pester: $($result.FailedCount) tests and $($result.FailedContainersCount) files failed")

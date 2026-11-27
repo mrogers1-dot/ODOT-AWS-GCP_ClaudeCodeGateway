@@ -1,0 +1,3 @@
+# Shell scripts run inside Linux containers, where a CR at the end of a line breaks them.
+# Keep them LF in every checkout, whatever core.autocrlf is.
+*.sh text eol=lf

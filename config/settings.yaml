@@ -63,7 +63,7 @@ network:
 # Container image builds (images/*/build.ps1).
 images:
   claude_code_version: null              # G8: version pinned in the GCP build (at least 2.1.295)
-  aws_cli_image_tag: null                # pinned public.ecr.aws/aws-cli/aws-cli 2.x tag, chosen at first build
+  aws_cli_image_tag: "2.41.1"            # public.ecr.aws/aws-cli/aws-cli base for the token refresher; has sts get-web-identity-token
 
 # Settings shared by both environments' Google federation.
 gcp:
@@ -133,7 +133,7 @@ environments:
       memory_mib: 2048
       session_ttl_hours: 1
       gateway_image_digest: null
-      refresher_image_digest: null
+      refresher_image_digest: "sha256:edcf1004cedeabe0ddd1d030f6db029015dcde62bc4b3ea2720d1f957bb98b70"   # 2.41.1-20261127-1, pushed and scanned November 27, 2026
     database:
       instance_class: db.t4g.micro
       multi_az: false
