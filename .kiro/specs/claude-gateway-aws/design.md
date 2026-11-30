@@ -595,8 +595,8 @@ All three use the environment's KMS key and a 7-day recovery window. Each enviro
 **Task execution role** `claude-gateway-<env>-exec`, trusted by `ecs-tasks.amazonaws.com` with `aws:SourceAccount = 577881328002`:
 
 - `ecr:GetAuthorizationToken` on `*`, plus `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on the two shared repository ARNs
-- `logs:CreateLogStream` and `logs:PutLogEvents` on the environment's log group ARN
-- `secretsmanager:GetSecretValue` on the environment's three secret ARNs, each ending in `-??????`
+- `logs:CreateLogStream` and `logs:PutLogEvents` on the environment's log group ARN and its streams (`<ARN>:*`)
+- `secretsmanager:GetSecretValue` on the environment's three secret ARNs, taken from the secrets themselves, so each carries its own random suffix
 - `kms:Decrypt` on the environment's KMS key, with the condition `kms:ViaService = secretsmanager.us-east-2.amazonaws.com`
 
 **Task role** `claude-gateway-<env>-task` (fixed name, because the GCP trust condition uses its ARN), with the same trust plus `aws:SourceArn` like `arn:aws:ecs:us-east-2:577881328002:*`:
@@ -635,7 +635,7 @@ All three use the environment's KMS key and a 7-day recovery window. Each enviro
 ]
 ```
 
-The foundation-model ARNs are limited to US regions, the ones a `us.anthropic.*` profile routes to. The gateway uses the free `CountTokens` call to count the input of a request the client abandoned. Without it, the gateway sends a one-token request instead.
+The inference-profile ARN is in `bedrock.region`, where the gateway calls Bedrock, which is `us-east-2` today. The foundation-model ARNs are limited to US regions, the ones a `us.anthropic.*` profile routes to. The gateway uses the free `CountTokens` call to count the input of a request the client abandoned. Without it, the gateway sends a one-token request instead.
 
 **Account setting (shared):** outbound federation was turned on with the AWS CLI on November 23, 2026, so the GCP team could have the issuer URL early. The bootstrap stack adopts it rather than creating it:
 

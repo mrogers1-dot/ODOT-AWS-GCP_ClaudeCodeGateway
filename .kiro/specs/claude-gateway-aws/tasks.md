@@ -22,8 +22,8 @@ The design leaves these open. Each is easy to change before the task that depend
 
 1. **Test tools.** Terraform code is tested with `terraform test` and mock providers, which run `plan` only, make no AWS calls, and need no credentials. PowerShell scripts are tested with Pester 6.2.0, the current release. The workstation has Pester 3.4.0, and its CurrentUser module folder is on a network share, so task 1.1 saves Pester into `.tools/Modules` in the repository, which `.gitignore` excludes, and `test.ps1` loads it from there. Each clone saves it once. The token-refresher scripts are tested inside their own image with a stub `aws` command. Test files sit next to what they test (`tests/` folders for Terraform, `*.tests.ps1` files for scripts), an addition to the design's layout.
 2. **Where the early checks get their roles.** The network check (verification step 1) needs an ECS cluster, an execution role, a log group, and security groups before Development's full stack exists. The federation spikes (step 3) also need the environment's task role. Both get them from a targeted apply (`terraform apply -target=...`) of the environment stack:
-   - The network check targets only Development's KMS key, log group, security groups, execution role, and ECS cluster. None of these needs a GCP or IdP value, so the check waits only on N3. Targeting the execution role also creates the environment's three secrets, because its policy names them; the OIDC client secret stays empty until task 14.
-   - Each spike adds its environment's task role, whose policy needs the Google audience and so the GCP project number (G1, G8).
+   - The network check targets only Development's KMS key, log group, security groups, execution role and its policy (`aws_iam_role_policy.execution`), and ECS cluster. A role's policy is its own resource, so targeting the role alone wouldn't apply it. None of these needs a GCP or IdP value, so the check waits only on N3. Targeting the execution role's policy also creates the environment's three secrets, because it names them; the OIDC client secret stays empty until task 14.
+   - Each spike adds its environment's task role and its token policy (`aws_iam_role_policy.task`), which needs the Google audience and so the GCP project number (G1, G8).
    - A targeted apply works while other settings are still `null` only if each resource checks just the settings it uses, which task 10.1 requires.
 
    The design says the spike runs "before its full stack" but not how.
@@ -259,13 +259,14 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. The three secrets are one `aws_secretsmanager_secret.this` keyed by `jwt-secret`, `oidc-client-secret`, and `db-password`, which tasks 10.8 and 10.10 refer to. The database password's value is written after the instance (`depends_on`). `tests/secrets.tftest.hcl` checks the values. Write-only values are null in a plan, so `tests/secrets.tests.ps1` (Pester) reads the code for where each value comes from, the OIDC secret's lack of one, the write order, and the absence of automatic rotation.
   - _Requirements: 7.1, 7.2, 7.3, 4.8_
 
-- [ ] 10.8 IAM roles
+- [x] 10.8 IAM roles
   - **Red:** a test expects:
     - execution role `claude-gateway-<env>-exec`: trust `ecs-tasks.amazonaws.com` with `aws:SourceAccount`; ECR pull on the two repositories, `ecr:GetAuthorizationToken` on `*`, log writes to the environment's log group only, `secretsmanager:GetSecretValue` on the environment's three secret ARNs only, and `kms:Decrypt` on its own key through Secrets Manager only;
     - task role `claude-gateway-<env>-task` with `sts:GetWebIdentityToken` under the design's audience, RS256, and 3600-second conditions;
     - with `bedrock.enabled: true`, the two Bedrock statements from the design; with `false`, no Bedrock action anywhere in the role.
   - **Green:** `iam.tf`.
   - **Refactor:** write the policies with `jsonencode()`, not `aws_iam_policy_document`, so the tests can read them (see task 10.2), and keep each statement next to a comment naming the design rule it implements.
+  - Done. Each role's policies are inline: `aws_iam_role_policy.execution`, and for the task role `aws_iam_role_policy.task` (the token) and `aws_iam_role_policy.bedrock` (only while `bedrock.enabled` is `true`). `settings.tf` now builds the Google audience (`local.google_audience`, null while a value it needs is) and names the two shared repositories (`local.repositories`), which task 10.10 also uses. The network check's targeted plan in `tests/inputs.tftest.hcl` now includes the execution role's policy, and the plan's decision 2 and tasks 12, 13, and 17 say so. `tests/iam.tftest.hcl` checks the policies. A plan can't show that a role has no other policy, so `tests/iam.tests.ps1` (Pester) reads the code for every policy attached to either role.
   - _Requirements: 8.2, 8.3, 8.4, 5.14, 5.15, 13.7_
 
 - [ ] 10.9 `gateway.yaml` and Google credential templates
@@ -327,13 +328,13 @@ The design leaves these open. Each is easy to change before the task that depend
 ### Phase 4: Development
 
 - [ ] 12. Network check, verification step 1 **(Blocked by N3)**
-  - `verify/network-check.ps1` applies Development's KMS key, log group, security groups, execution role, and ECS cluster with `-target`. It doesn't target the task role, which needs GCP values (see "Decisions this plan makes", item 2). It then runs a one-off Fargate task in an app subnet. The task reaches `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` on 443, resolves `sfw.dot.state.oh.us` to `10.231.120.232` and `10.231.121.57`, and records its public egress IP from `https://checkip.amazonaws.com`. For inbound, a temporary security group that admits 443 from the state prefix list and a temporary listener let the workstation run `Test-NetConnection <task IP> -Port 443`. The script deletes the temporary group afterwards and checks that flow logs show accepted traffic through the Transit Gateway subnets.
+  - `verify/network-check.ps1` applies Development's KMS key, log group, security groups, execution role and its policy, and ECS cluster with `-target`. It doesn't target the task role, which needs GCP values (see "Decisions this plan makes", item 2). It then runs a one-off Fargate task in an app subnet. The task reaches `https://sts.googleapis.com` and `https://sts.us-east-2.amazonaws.com` on 443, resolves `sfw.dot.state.oh.us` to `10.231.120.232` and `10.231.121.57`, and records its public egress IP from `https://checkip.amazonaws.com`. For inbound, a temporary security group that admits 443 from the state prefix list and a temporary listener let the workstation run `Test-NetConnection <task IP> -Port 443`. The script deletes the temporary group afterwards and checks that flow logs show accepted traffic through the Transit Gateway subnets.
   - **Red:** run it before Netops confirms routing; it fails at the first outbound call.
   - **Green:** after Netops confirms, it passes. Record the egress IP in the requirements' confirmed environment, for G2 if VPC Service Controls turn up.
   - _Requirements: 11.8, 5.2, 6.3, 1.1_
 
 - [ ] 13. Development federation spike, verification step 3 **(Blocked by G1, G2, G3, and N3)**
-  - `verify/federation-spike.ps1 -Environment dev` adds `claude-gateway-dev-task` to the resources task 12 applied, with `-target`, then runs the token-refresher image as a one-off task with that role. It gets a token, exchanges it at Google STS, impersonates Development's service account, and calls Vertex AI `count-tokens:rawPredict` on the `us` endpoint. A second run starts `claude gateway` with the credential file against `region: us`. If the gateway rejects `us`, set the upstream's `base_url` to `https://aiplatform.us.rep.googleapis.com` and record the change in the design. The script also asks for a token with Production's audience and expects `AccessDenied`.
+  - `verify/federation-spike.ps1 -Environment dev` adds `claude-gateway-dev-task` and its token policy to the resources task 12 applied, with `-target`, then runs the token-refresher image as a one-off task with that role. It gets a token, exchanges it at Google STS, impersonates Development's service account, and calls Vertex AI `count-tokens:rawPredict` on the `us` endpoint. A second run starts `claude gateway` with the credential file against `region: us`. If the gateway rejects `us`, set the upstream's `base_url` to `https://aiplatform.us.rep.googleapis.com` and record the change in the design. The script also asks for a token with Production's audience and expects `AccessDenied`.
   - **Red:** run it before the GCP team creates the provider; the exchange fails.
   - **Green:** after G1–G3 are answered and set up, every call succeeds and the Production-audience request is refused.
   - _Requirements: 5.3, 5.5, 8.3, 5.1_
@@ -384,7 +385,7 @@ The design leaves these open. Each is easy to change before the task that depend
 ### Phase 6: Production
 
 - [ ] 17. Production federation spike **(Blocked by G1, G2, G3, and G8)**
-  - **Red:** `verify/federation-spike.ps1 -Environment prod`, after a targeted apply of Production's KMS key, log group, security groups, execution role, ECS cluster, and task role, fails before the GCP team creates Production's provider.
+  - **Red:** `verify/federation-spike.ps1 -Environment prod`, after a targeted apply of Production's KMS key, log group, security groups, execution role and its policy, ECS cluster, and task role and its token policy, fails before the GCP team creates Production's provider.
   - **Green:** after they do, it passes, and a token with Development's audience is refused for `claude-gateway-prod-task`.
   - _Requirements: 5.5, 5.3_
 

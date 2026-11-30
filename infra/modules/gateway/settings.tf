@@ -11,6 +11,12 @@ locals {
   log_group_name  = "/ecs/${local.name}"
   db_identifier   = local.name
   alb_logs_bucket = "${local.name}-alb-logs-${local.account_id}"
+  # The image repositories both environments pull from, which the bootstrap stack creates
+  # with these names: the gateway's and the token refresher's.
+  repositories = {
+    gateway   = var.project.name
+    refresher = "${var.project.name}-token-refresher"
+  }
   # Where this environment's settings are in config/settings.yaml, for error messages.
   env_path = "environments.${var.environment}"
 
@@ -26,6 +32,10 @@ locals {
 
   # The most gateway tasks autoscaling may run (Requirement 3.3).
   max_tasks = var.settings.gateway.max_tasks
+
+  # The Bedrock fallback (Requirements 5.14 and 5.15): whether it's on, and the US region
+  # the gateway calls it in.
+  bedrock = var.settings.bedrock
 
   account_id = var.aws.account_id
   region     = var.aws.region
@@ -68,4 +78,14 @@ locals {
 
   task_role_missing       = [for path, value in local.google_audience_settings : path if value == null]
   task_definition_missing = [for path, value in local.task_definition_settings : path if value == null]
+
+  # GCP_TOKEN_AUDIENCE: the audience the refresher asks AWS tokens for, and the only one
+  # the task role allows. It's this environment's Workload Identity provider, in the form
+  # Google's docs give for the aud claim. Null while a value it's built from is, so the
+  # plan still works for the resources that don't use it.
+  google_audience = length(local.task_role_missing) > 0 ? null : join("/", [
+    "https://iam.googleapis.com/projects/${var.gcp.pool_project_number}",
+    "locations/global/workloadIdentityPools/${var.gcp.workload_identity_pool_id}",
+    "providers/${var.settings.gcp.workload_identity_provider_id}",
+  ])
 }

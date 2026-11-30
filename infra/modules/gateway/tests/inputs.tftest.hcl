@@ -129,6 +129,7 @@ run "network_check_resources_plan_with_pending_values" {
       aws_security_group.service,
       aws_security_group.database,
       aws_iam_role.execution,
+      aws_iam_role_policy.execution,
       aws_ecs_cluster.this,
     ]
   }
@@ -136,5 +137,10 @@ run "network_check_resources_plan_with_pending_values" {
   assert {
     condition     = aws_ecs_cluster.this.name == "claude-gateway-prod"
     error_message = "The network check's plan must include the cluster claude-gateway-prod."
+  }
+  assert {
+    # Its one-off task pulls an image and writes logs, so the role needs its policy.
+    condition     = aws_iam_role_policy.execution.role == "claude-gateway-prod-exec"
+    error_message = "The network check's plan must include the execution role's policy."
   }
 }
