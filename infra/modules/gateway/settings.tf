@@ -57,7 +57,8 @@ locals {
   # 13.6), and credential_generation, the password's rotation count.
   database = var.settings.database
 
-  # The most gateway tasks autoscaling may run (Requirement 3.3).
+  # The fewest and most gateway tasks autoscaling may run (Requirement 3.3).
+  min_tasks = var.settings.gateway.min_tasks
   max_tasks = var.settings.gateway.max_tasks
 
   # The Bedrock fallback (Requirements 5.14 and 5.15): whether it's on, and the US region
@@ -77,6 +78,11 @@ locals {
   # The task's size (Requirement 13.6).
   task_cpu        = var.settings.gateway.cpu
   task_memory_mib = var.settings.gateway.memory_mib
+
+  # The images the task runs, by digest (Requirement 3.2). Production runs only digests
+  # that passed in Development.
+  gateway_image_digest   = var.settings.gateway.gateway_image_digest
+  refresher_image_digest = var.settings.gateway.refresher_image_digest
 
   # Settings that are null until an open question is answered, keyed by their path in the
   # settings file. A resource that needs one refuses to plan while it's null (Requirement

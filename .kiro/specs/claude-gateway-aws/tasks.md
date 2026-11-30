@@ -284,7 +284,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `ecs.tf` renders `local.gateway_yaml` and `local.gcp_credentials_json`, each `null` while a value it needs is, and merges the policies in `local.managed`. A policy's own `ANTHROPIC_DEFAULT_*_MODEL` value stays; the `OTEL_LOG_*` variables are always `"0"`. The variables go under the key the file uses (`code`, `cli`, or `settings`), and a file that uses more than one stops the task definition, as it would stop the gateway. `data.tf` reads the prefix list's entries. The four OIDC sign-in settings (decision 4) are new in `config/settings.yaml`, checked by `config/validate.ps1`, and `managed_settings` is a new module input, `null` until task 11; the task definition names each while it's `null`. `settings.tf` now builds the Google provider's name once, and the task role's audience from it. `tests/templates.tftest.hcl` checks the rendered files against `tests/fixture-managed-settings.yaml`.
   - _Requirements: 1.5, 2.5, 3.8, 4.4, 4.7, 5.1, 5.3, 5.9, 5.10, 5.12, 5.14, 5.15, 6.6, 6.7, 6.9, 7.4, 9.5, 9.7, 9.8, 12.4_
 
-- [ ] 10.10 ECS cluster, task definition, and service
+- [x] 10.10 ECS cluster, task definition, and service
   - **Red:** a test expects:
     - cluster `claude-gateway-<env>` with Container Insights on;
     - a task with 1024 CPU and 2048 MiB from the settings, `X86_64`, `awsvpc`, and the three ephemeral volumes;
@@ -294,6 +294,7 @@ The design leaves these open. Each is easy to change before the task that depend
     - the service on Fargate in the app subnets, no public IP, the service security group, `minimum_healthy_percent` 100, `maximum_percent` 200, circuit breaker with rollback, AZ rebalancing on, ECS Exec off, a 60-second health check grace period, propagated tags, and `desired_count` ignored after creation.
   - **Green:** `ecs.tf`.
   - **Refactor:** build the container definitions from one local per container.
+  - Done. `ecs.tf` builds `local.config_init_container`, `local.token_refresher_container`, and `local.gateway_container` on shared user, filesystem, and log settings. The design gave no health check timings; the refresher's checks every 30 s with a 5 s timeout, 3 retries, and a 60 s start period. The gateway's entry point, `claude`, is named in the task definition, so it doesn't depend on the image's (task 8). `config-init` logs under the `token-refresher` prefix, its image's. The JWT and database secrets are taken from their secret versions, so no task starts before Terraform has written them. Image references are `null` while a digest is. `tests/ecs.tftest.hcl` checks the values. `tests/ecs.tests.ps1` (Pester) checks what a plan can't show: `desired_count` ignored after creation, and the service created after the listener, without which ECS refuses to register tasks with the target group.
   - _Requirements: 3.1, 3.2, 3.3, 3.9, 3.10, 3.12, 5.7, 5.16, 7.1, 8.6, 8.8, 9.1, 9.2_
 
 - [ ] 10.11 Autoscaling
@@ -344,7 +345,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Operator, before the apply:** invoke each model in `models.allowed` once on Bedrock from the workstation, so any Marketplace subscription completes.
   - Write `docs/handoff-dns.md` with the design's four records and the `nslookup` check.
   - **Red:** `verify/verify-env.ps1 -Environment dev` fails. It runs verification steps 4–6: the hostname resolves only to RFC 1918 addresses with no AAAA record, discovery returns `issuer` equal to the Public URL with a trusted certificate, and `POST /oauth/device_authorization` returns a `user_code`. It also checks that Bedrock model invocation logging is off in us-east-2.
-  - **Green:** apply `infra/envs/dev`. Publish the ACM validation CNAME in public DNS so the apply completes, and the state DNS CNAME to `alb_dns_name`. Set the OIDC client secret with `aws secretsmanager put-secret-value --secret-string file://…`. Confirm both SNS subscriptions. `verify-env.ps1` passes, which also shows the gateway ran its migrations as the `gateway` user.
+  - **Green:** apply `infra/envs/dev`. Publish the ACM validation CNAME in public DNS so the apply completes, and the state DNS CNAME to `alb_dns_name`. Set the OIDC client secret with `aws secretsmanager put-secret-value --secret-string file://…`, then force a new deployment (`aws ecs update-service --force-new-deployment`): until the secret has a value no task can start, and the circuit breaker may have stopped the first deployment. Confirm both SNS subscriptions. `verify-env.ps1` passes, which also shows the gateway ran its migrations as the `gateway` user.
   - _Requirements: 1.2, 1.6, 2.7, 4.5, 6.3, 9.4, 9.12, 10.4, 11.1, 11.2, 11.3, 13.2_
 
 - [ ] 15. Verify Development, steps 7–10
@@ -393,7 +394,7 @@ The design leaves these open. Each is easy to change before the task that depend
 - [ ] 18. Promote and deploy Production **(Operator)**
   - Run `promote.ps1` on the digests that passed in Development, set them in `environments.prod.gateway`, and copy the settings changes Development verified into Production's section. Run `config/validate.ps1`. Invoke each model on Bedrock once, as in task 14.
   - **Red:** `verify/verify-env.ps1 -Environment prod` fails.
-  - **Green:** review the `terraform plan`, which must show no change outside `infra/envs/prod`, and apply. Publish the DNS records from `docs/handoff-dns.md`, set the OIDC client secret, and confirm the SNS subscriptions. `verify-env.ps1` passes, with two healthy tasks in different AZs and a Multi-AZ database.
+  - **Green:** review the `terraform plan`, which must show no change outside `infra/envs/prod`, and apply. Publish the DNS records from `docs/handoff-dns.md`, set the OIDC client secret and force a new deployment, as in task 14, and confirm the SNS subscriptions. `verify-env.ps1` passes, with two healthy tasks in different AZs and a Multi-AZ database.
   - _Requirements: 6.1, 8.10, 13.4, 13.5, 3.3, 4.1, 11.1, 11.2, 11.3_
 
 - [ ] 19. Verify Production

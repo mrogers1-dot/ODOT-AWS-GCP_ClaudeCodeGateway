@@ -423,7 +423,11 @@ Gateway container settings:
 - Environment: `CLAUDE_CONFIG_DIR=/tmp/.claude`, `HOME=/tmp`, `NODE_EXTRA_CA_CERTS=/etc/claude/rds-global-bundle.pem`, `GOOGLE_APPLICATION_CREDENTIALS=/run/gcp/credentials.json`
 - Secrets: `GATEWAY_JWT_SECRET`, `OIDC_CLIENT_SECRET`, `GATEWAY_DB_PASSWORD`
 - `readonlyRootFilesystem = true`, non-root `user`, `stopTimeout = 30`
-- Logs: `awslogs` driver to `/ecs/claude-gateway-<env>`, stream prefixes `gateway` and `token-refresher`
+- Entry point `claude`, named in the task definition so it doesn't depend on the image's, and command `gateway --config /run/gateway/gateway.yaml`
+- Logs: `awslogs` driver to `/ecs/claude-gateway-<env>`, stream prefixes `gateway` and `token-refresher`, by image, so `config-init` logs under `token-refresher`
+- The JWT and database secrets are named through the secret versions Terraform writes, so no task starts before they have values. Until the operator sets the OIDC client secret, no task can start; after setting it, the operator forces a new deployment, because the circuit breaker may have stopped the first one
+
+Token-refresher health check: `CMD healthcheck` every 30 s, 5 s timeout, 3 retries, 60 s start period, which covers one failed first call and its retry.
 
 All three containers run as the same non-root UID, 65532, distroless's `nonroot` user. On Fargate, a bind-mount volume takes the ownership of the matching directory in the first image that mounts it, so the token-refresher image creates `/run/gateway` and `/run/gcp` owned by that UID. The first spike task confirms this.
 
