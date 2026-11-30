@@ -584,9 +584,9 @@ The module checks this budget before it plans the database. PostgreSQL's default
 
 | Secret | Value source | Rotation |
 | - | - | - |
-| `claude-gateway-<env>/jwt-secret` | Ephemeral `random_password` (48 characters), written with `secret_string_wo` | Runbook: prepend the new value as an array entry, wait `ttl_hours`, drop the old one |
+| `claude-gateway-<env>/jwt-secret` | Ephemeral `random_password` (48 letters and digits, about 285 bits, for the same reason as the database password), written once with `secret_string_wo` at version 1 | Runbook: prepend the new value as an array entry, wait `ttl_hours`, drop the old one |
 | `claude-gateway-<env>/oidc-client-secret` | Created empty by Terraform. The operator sets it with `aws secretsmanager put-secret-value --secret-string file://…` | When the IdP secret is rotated |
-| `claude-gateway-<env>/db-password` | Same ephemeral value as the RDS `password_wo` | Runbook: bump the version, apply, force a new deployment |
+| `claude-gateway-<env>/db-password` | Same ephemeral value and version as the RDS `password_wo`, written after the instance, so a failed database apply can't leave the secret with a password the database never had | Runbook: bump the version, apply, force a new deployment |
 
 All three use the environment's KMS key and a 7-day recovery window. Each environment generates its own values, so no secret is shared. Terraform state holds only ARNs.
 

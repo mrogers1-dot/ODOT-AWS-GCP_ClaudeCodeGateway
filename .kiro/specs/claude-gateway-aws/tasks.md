@@ -252,10 +252,11 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `rds.tf` also creates the two database log groups, before the instance so RDS doesn't create them without retention or key, and Enhanced Monitoring's role while the interval isn't 0. The ephemeral `random_password` it uses is the one task 10.7's database password secret shares. `tests/rds.tftest.hcl` checks the values. Write-only values are null in a plan, so `tests/rds.tests.ps1` (Pester) reads the code for where the password comes from, and for the log groups' order.
   - _Requirements: 4.1, 4.2, 4.3, 4.5, 4.6, 4.9, 4.10, 10.5_
 
-- [ ] 10.7 Secrets
+- [x] 10.7 Secrets
   - **Red:** a test expects three secrets, `claude-gateway-<env>/jwt-secret`, `/oidc-client-secret`, and `/db-password`, each with the environment's KMS key and a 7-day recovery window. The JWT and database values are written with `secret_string_wo` from ephemeral `random_password` values, `secret_string` is never set, and the OIDC secret has no value.
   - **Green:** `secrets.tf`. The database password secret shares the RDS `password_wo` value and version.
   - **Refactor:** none expected.
+  - Done. The three secrets are one `aws_secretsmanager_secret.this` keyed by `jwt-secret`, `oidc-client-secret`, and `db-password`, which tasks 10.8 and 10.10 refer to. The database password's value is written after the instance (`depends_on`). `tests/secrets.tftest.hcl` checks the values. Write-only values are null in a plan, so `tests/secrets.tests.ps1` (Pester) reads the code for where each value comes from, the OIDC secret's lack of one, the write order, and the absence of automatic rotation.
   - _Requirements: 7.1, 7.2, 7.3, 4.8_
 
 - [ ] 10.8 IAM roles

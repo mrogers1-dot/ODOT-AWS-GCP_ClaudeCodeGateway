@@ -1,8 +1,8 @@
 # The environment's database (design: Database): PostgreSQL in the data subnets, reachable
 # only from this environment's tasks, encrypted with its key.
 
-# The master password. Ephemeral, so it never enters Terraform state, and sent with
-# password_wo. Letters and digits only: the gateway reads it from an environment variable
+# The master password. Ephemeral, so it never enters Terraform state, sent with
+# password_wo, and written to the db-password secret (secrets.tf). Letters and digits only: the gateway reads it from an environment variable
 # into gateway.yaml, where some punctuation would need quoting. 40 characters is about 238
 # bits.
 ephemeral "random_password" "db" {

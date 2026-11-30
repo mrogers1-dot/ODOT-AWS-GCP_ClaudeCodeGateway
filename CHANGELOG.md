@@ -8,6 +8,12 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.7: the environment's secrets in the gateway module (`secrets.tf`).
+  - `claude-gateway-<env>/jwt-secret`, `/oidc-client-secret`, and `/db-password`, each encrypted with the environment's key (or Secrets Manager's AWS-managed key with `use_customer_managed_key: false`), with a 7-day recovery window and a `Name` tag.
+  - The JWT secret is an ephemeral `random_password` of 48 letters and digits, about 285 bits, written once with `secret_string_wo` at version 1. The runbook rotates it by hand.
+  - The database password secret gets the same ephemeral value and version (`database.credential_generation`) as the instance's `password_wo`, so incrementing the version rotates both.
+  - The OIDC client secret has no value. The operator enters it at the IdP handover. No secret rotates automatically.
+  `tests/secrets.tftest.hcl` (5 runs) checks the names in both environments, the key, the recovery window, the tags, which secret each value goes to, and the versions. `tests/secrets.tests.ps1` (6 Pester checks) reads the code for what a plan can't show: each value comes only from its ephemeral generator through `secret_string_wo`, the JWT generator's length and characters, the database secret's version is the instance's, the database secret is written after the instance, the OIDC secret has no value, and nothing rotates automatically. Each test failed first. Nineteen deliberate mistakes were each caught, among them a 30-day recovery window, the JWT value sent to the OIDC secret, the JWT generator shared with the database, a managed `random_password`, the database secret fixed at version 1, a value for the OIDC secret, and automatic rotation.
 - Task 10.6: the environment's database in the gateway module (`rds.tf`).
   - `claude-gateway-<env>`: PostgreSQL at the settings' major version, with automatic minor upgrades. The class, Multi-AZ setting, backup retention, and maintenance window come from the settings. It has gp3 storage of 20 GiB growing to 100 GiB and sits in subnet group `claude-gateway-<env>` (the data subnets) with only the database security group. It isn't publicly accessible.
   - Its storage is encrypted with the environment's key. It has deletion protection, a final snapshot `claude-gateway-<env>-final`, tags copied to snapshots, and backups in 05:00–06:00 UTC.
@@ -65,6 +71,8 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Decided
 
+- The database password secret is written after the database instance (`depends_on`). An ephemeral value is generated once per apply, which a scratch apply confirmed: two resources got the same value, and state held neither. If the two were written in parallel and the instance failed, Terraform would replace it next time with a new password while the secret kept the old one. In order, no targeted apply can write one without the other either. If the secret's write fails after the instance's succeeds, incrementing `credential_generation` again brings them back together. The design's Secrets table now says so.
+- The JWT secret is 48 letters and digits, with no punctuation, for the same reason as the database password. Terraform writes it once, at version 1, because the runbook rotates it by hand. The design's Secrets table now says so.
 - The database password is 40 letters and digits, with no punctuation. The gateway reads it from an environment variable into `gateway.yaml`, where some punctuation would need quoting. 40 characters is about 238 bits.
 - The module creates the database's two log groups itself, before the instance, in task 10.6 rather than with the other log group in task 10.12. If RDS exported logs before they existed, it would create them with no retention and no key, and Terraform's apply would then fail on them.
 - The connection budget uses conservative approximate limits: `db.t4g.micro` 80, `db.t4g.small` 180, `db.t4g.medium` 400, `db.m7g.large` 800. They come from PostgreSQL's default `max_connections`, `LEAST(DBInstanceClassMemory/9531392, 5000)`, with RDS's reserved memory taken off. The design had said about 200 for `db.t4g.small` and 80–110 for `db.t4g.micro`; it now gives the table's values.
