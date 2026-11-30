@@ -1,5 +1,56 @@
-# The environment's KMS key. Task 10.2 adds its alias, rotation, and policy.
+# The environment's KMS key (design: D7). It encrypts the environment's log groups,
+# database, secrets, and alert topics. RDS and Secrets Manager use it through grants they
+# create, so the policy doesn't name them. With use_customer_managed_key: false there's no
+# key, and those resources use AWS-managed keys.
 
 resource "aws_kms_key" "this" {
-  description = "${local.name}: logs, database, secrets, and alert topics"
+  count = local.use_customer_managed_key ? 1 : 0
+
+  description         = "${local.name}: logs, database, secrets, and alert topics"
+  enable_key_rotation = true
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # Lets IAM policies in the account grant use of the key.
+        Sid       = "AccountAdministers"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${local.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        # Only for this environment's log groups: the gateway's and the database's.
+        Sid       = "CloudWatchLogsForThisEnvironment"
+        Effect    = "Allow"
+        Principal = { Service = "logs.${local.region}.amazonaws.com" }
+        Action    = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+        Resource  = "*"
+        Condition = {
+          ArnLike = {
+            "kms:EncryptionContext:aws:logs:arn" = [
+              "arn:aws:logs:${local.region}:${local.account_id}:log-group:${local.log_group_name}",
+              "arn:aws:logs:${local.region}:${local.account_id}:log-group:/aws/rds/instance/${local.db_identifier}/*",
+            ]
+          }
+        }
+      },
+      {
+        # Alarms and EventBridge rules publish to the encrypted alert topics.
+        Sid       = "AlarmsAndEventsPublishToTopics"
+        Effect    = "Allow"
+        Principal = { Service = ["cloudwatch.amazonaws.com", "events.amazonaws.com"] }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+      },
+    ]
+  })
+}
+
+resource "aws_kms_alias" "this" {
+  count = local.use_customer_managed_key ? 1 : 0
+
+  name          = "alias/${local.name}"
+  target_key_id = aws_kms_key.this[0].key_id
 }

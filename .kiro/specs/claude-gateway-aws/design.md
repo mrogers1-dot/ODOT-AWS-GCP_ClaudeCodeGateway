@@ -562,7 +562,7 @@ The AWS token audience (`GCP_TOKEN_AUDIENCE`) defaults to `https://iam.googleapi
 | Engine | RDS for PostgreSQL 18, the RDS default in us-east-2 (18.3 on November 23, 2026), parameter group family `postgres18`. Terraform pins the major version only, so minor upgrades apply in the maintenance window. Both `db.t4g.small` and `db.t4g.micro` are orderable with Multi-AZ and gp3 in all three AZs. Same version in both environments |
 | Class / storage | Production `db.t4g.small` (see [D6](#d6-production-availability-24-tasks-across-azs-multi-az-rds)), Development `db.t4g.micro`. gp3 20 GiB, storage autoscaling to 100 GiB |
 | Availability | Production: Multi-AZ DB instance, synchronous standby, automatic failover. Development: Single-AZ |
-| Placement | Subnet group `claude-gateway-<env>` from the two data subnets, `publicly_accessible = false` |
+| Placement | Instance identifier `claude-gateway-<env>`, so its log groups are `/aws/rds/instance/claude-gateway-<env>/*`, which the key policy names. Subnet group `claude-gateway-<env>` from the two data subnets, `publicly_accessible = false` |
 | Parameter group | `rds.force_ssl = 1`, `log_min_duration_statement = 1000` (log queries slower than 1 s) |
 | Protection | `storage_encrypted` with the environment's KMS key, point-in-time recovery, backups 14 days (prod) or 7 days (dev), `deletion_protection = true`, final snapshot on delete, `copy_tags_to_snapshot` |
 | Maintenance | `auto_minor_version_upgrade = true`. Windows from the [D9](#d9-two-environments-in-one-account) table, so Development gets maintenance first each week. Backup window 05:00–06:00 UTC. Multi-AZ applies most maintenance to the standby first, then fails over |
@@ -652,7 +652,7 @@ The first bootstrap plan must show an import and no changes. The issuer URL, the
 
 **Audit trail:** the account's existing multi-region trail, `DASOIT-Cloudtrail`, logs all read and write management events to the Control Tower log bucket. It records every Terraform apply, deployment, and secret read for both environments (Requirement 8.5), so this project creates no trail.
 
-**KMS key policy** (`alias/claude-gateway-<env>`): account root as key administrator (so IAM policies apply); the CloudWatch Logs service principal for `logs.us-east-2.amazonaws.com`, limited by encryption context to the environment's log groups; `cloudwatch.amazonaws.com` and `events.amazonaws.com` for `kms:GenerateDataKey*` and `kms:Decrypt`, so they can publish to the environment's encrypted SNS topics. RDS and Secrets Manager use the key through grants they create.
+**KMS key policy** (`alias/claude-gateway-<env>`): account root as key administrator (so IAM policies apply); the CloudWatch Logs service principal for `logs.us-east-2.amazonaws.com`, limited by encryption context (`kms:EncryptionContext:aws:logs:arn`) to the environment's log groups, `/ecs/claude-gateway-<env>` and `/aws/rds/instance/claude-gateway-<env>/*`; `cloudwatch.amazonaws.com` and `events.amazonaws.com` for `kms:GenerateDataKey*` and `kms:Decrypt`, so they can publish to the environment's encrypted SNS topics. RDS and Secrets Manager use the key through grants they create.
 
 ### Egress
 

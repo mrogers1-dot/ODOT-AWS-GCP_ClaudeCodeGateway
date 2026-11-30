@@ -5,8 +5,18 @@
 locals {
   # claude-gateway-prod or claude-gateway-dev: the name of nearly every resource.
   name = "${var.project.name}-${var.environment}"
+  # Names that policies refer to before the resources exist: the key policy names the log
+  # groups, and RDS creates its log groups under its instance identifier.
+  log_group_name = "/ecs/${local.name}"
+  db_identifier  = local.name
   # Where this environment's settings are in config/settings.yaml, for error messages.
   env_path = "environments.${var.environment}"
+
+  account_id = var.aws.account_id
+  region     = var.aws.region
+
+  # Design, D7: false switches the environment back to AWS-managed keys.
+  use_customer_managed_key = var.settings.use_customer_managed_key
 
   # The task's size (Requirement 13.6).
   task_cpu        = var.settings.gateway.cpu

@@ -209,10 +209,10 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done in `variables.tf`, `settings.tf` (the `locals` block), and `tests/inputs.tftest.hcl`. The targeted plan needs the network check's resources to exist, so this subtask adds each of them, the task definition, and the task role with only a name and required arguments; later subtasks fill them in. A test helper module, `tests/pending`, returns the fixture with every pending value `null`. The precondition messages can't be read by `terraform test`, so the tests check the lists of setting paths the messages print.
   - _Requirements: 10.2, 10.6, 13.6_
 
-- [ ] 10.2 KMS key
+- [x] 10.2 KMS key
   - **Red:** a test expects `alias/claude-gateway-<env>`, automatic rotation, and a key policy with the account root as administrator, CloudWatch Logs limited by encryption context to the environment's log groups, and `cloudwatch.amazonaws.com` and `events.amazonaws.com` allowed `kms:GenerateDataKey*` and `kms:Decrypt`. With `use_customer_managed_key: false`, no key is created.
   - **Green:** `kms.tf`.
-  - **Refactor:** build the key policy with `aws_iam_policy_document`.
+  - **Refactor:** name the log groups the policy refers to in `settings.tf`, so the policy and the resources use the same names. The policy is written with `jsonencode()`, as in the bootstrap and network stacks, not `aws_iam_policy_document`: the mock provider returns a random string for that data source's JSON, so no test could read the policy.
   - _Requirements: 8.7, 8.4, 13.7_
 
 - [ ] 10.3 Security groups
@@ -260,7 +260,7 @@ The design leaves these open. Each is easy to change before the task that depend
     - task role `claude-gateway-<env>-task` with `sts:GetWebIdentityToken` under the design's audience, RS256, and 3600-second conditions;
     - with `bedrock.enabled: true`, the two Bedrock statements from the design; with `false`, no Bedrock action anywhere in the role.
   - **Green:** `iam.tf`.
-  - **Refactor:** build the policies with `aws_iam_policy_document`.
+  - **Refactor:** write the policies with `jsonencode()`, not `aws_iam_policy_document`, so the tests can read them (see task 10.2), and keep each statement next to a comment naming the design rule it implements.
   - _Requirements: 8.2, 8.3, 8.4, 5.14, 5.15, 13.7_
 
 - [ ] 10.9 `gateway.yaml` and Google credential templates

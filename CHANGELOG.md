@@ -8,6 +8,12 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.2: the environment's KMS key in the gateway module (`kms.tf`), with alias `alias/claude-gateway-<env>` and automatic rotation. Its policy has three statements:
+  - the account root administers it with `kms:*`, so IAM policies apply;
+  - CloudWatch Logs in us-east-2 may use it only for this environment's log groups, `/ecs/claude-gateway-<env>` and `/aws/rds/instance/claude-gateway-<env>/*`, through `kms:EncryptionContext:aws:logs:arn`;
+  - CloudWatch alarms and EventBridge get `kms:GenerateDataKey*` and `kms:Decrypt`, to publish to the encrypted alert topics.
+
+  With `use_customer_managed_key: false` there's no key and no alias. `tests/kms.tftest.hcl` (3 runs) checks the alias, rotation, each statement exactly (using the Development fixture, so a statement naming Production's log groups fails), and the switch. Each run failed first. Nine deliberate mistakes in the key were each caught, among them a wildcard log group, Production's database log groups in Development's key, a dropped encryption-context condition, and an extra `kms:*` for the alarm services.
 - Task 10.1: the gateway module's inputs, `infra/modules/gateway`, not yet used by an environment root.
   - `variables.tf` declares typed inputs: `environment` (`prod` or `dev`), the environment's settings section (`settings`), the shared `project`, `aws`, `netops`, `gcp`, and `oidc` sections, and the network stack's outputs (`network`). A wrong type or a missing key stops the plan. A `null` value passes.
   - `settings.tf` holds every settings lookup in one `locals` block. It also lists, by settings path, the values each resource needs. The task definition refuses a `null` OIDC issuer or client ID, Google audience value, Vertex AI project, service account, or region, allowed or default model, or image digest. The task role refuses a `null` Google audience value. Each precondition's message names the settings still `null`.
@@ -31,6 +37,8 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Decided
 
+- The gateway module writes IAM and key policies with `jsonencode()`, as the bootstrap and network stacks do, not with `aws_iam_policy_document`, which tasks 10.2 and 10.8 had named for their Refactor steps. The module's tests use the mock AWS provider, which returns a random string for that data source's JSON (seen in a scratch test: the plan failed with "policy contains an invalid JSON"), so no test could check what a policy allows.
+- The database's instance identifier is `claude-gateway-<env>`, so its log groups are `/aws/rds/instance/claude-gateway-<env>/*`, which the key policy names. The design hadn't named the identifier; its Database table and key policy entry now do.
 - The gateway module takes `project` for its name, not `project.tags`. The environment roots apply the tags through the provider's `default_tags`. The network stack's outputs reach the module as an input, which the root reads from remote state, so the module's `data.tf` doesn't read that state. The module also has a `settings.tf`, like the network stack's. The design's Terraform layout was updated.
 - `promote.ps1` doesn't tag a digest that already has a `prod-*` tag. It still checks the scan and findings, so running it again on a promoted digest is a safe way to confirm the digest can still be deployed. Task 9.1 and the design's release process now say so.
 

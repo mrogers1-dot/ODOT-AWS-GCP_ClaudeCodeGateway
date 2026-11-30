@@ -2,5 +2,5 @@
 # and the alarms.
 
 resource "aws_cloudwatch_log_group" "gateway" {
-  name = "/ecs/${local.name}"
+  name = local.log_group_name
 }
