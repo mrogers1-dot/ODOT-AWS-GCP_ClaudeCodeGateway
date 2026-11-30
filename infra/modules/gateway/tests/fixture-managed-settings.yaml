@@ -1,0 +1,23 @@
+# Test input for the gateway module: managed settings shaped like the gateway's managed:
+# block, standing in for the GCP build's until task 11 copies them into
+# config/managed-settings.yaml. Made up but well formed. Tests change single values from
+# here.
+
+policies:
+  # A group that may use only Sonnet, and whose haiku alias maps to it.
+  - match: { groups: [contractors] }
+    cli:
+      availableModels: [claude-sonnet-4-8]
+      permissions: { deny: ["WebFetch", "WebSearch"] }
+      env:
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-sonnet-4-8
+        OTEL_LOG_USER_PROMPTS: "1"
+  # A group with no env of its own.
+  - match: { groups: [platform-team] }
+    cli:
+      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]
+  # The catch-all task 11 adds when the GCP build has none.
+  - match: {}
+    cli:
+      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]
+      enforceAvailableModels: true

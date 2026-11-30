@@ -11,13 +11,14 @@ mock_provider "aws" {
 }
 
 variables {
-  environment = "prod"
-  project     = yamldecode(file("tests/fixture-settings.yaml")).project
-  aws         = yamldecode(file("tests/fixture-settings.yaml")).aws
-  netops      = yamldecode(file("tests/fixture-settings.yaml")).netops
-  gcp         = yamldecode(file("tests/fixture-settings.yaml")).gcp
-  oidc        = yamldecode(file("tests/fixture-settings.yaml")).oidc
-  settings    = yamldecode(file("tests/fixture-settings.yaml")).environments.prod
+  environment      = "prod"
+  project          = yamldecode(file("tests/fixture-settings.yaml")).project
+  aws              = yamldecode(file("tests/fixture-settings.yaml")).aws
+  netops           = yamldecode(file("tests/fixture-settings.yaml")).netops
+  gcp              = yamldecode(file("tests/fixture-settings.yaml")).gcp
+  oidc             = yamldecode(file("tests/fixture-settings.yaml")).oidc
+  settings         = yamldecode(file("tests/fixture-settings.yaml")).environments.prod
+  managed_settings = yamldecode(file("tests/fixture-managed-settings.yaml"))
   network = {
     vpc_id           = "vpc-mock"
     app_subnet_ids   = ["subnet-app-az1", "subnet-app-az2"]

@@ -71,8 +71,15 @@ gcp:
   pool_project_number: null              # G1, G8: number of the GCP project that holds the pool
 
 # The identity provider developers sign in with. Each environment has its own client ID.
+# The other four are copied from the GCP build's gateway.yaml, so Production admits the same
+# users (Requirement 6.9). "" means the GCP build doesn't set it, so the gateway's default
+# applies.
 oidc:
   issuer: null                           # G8
+  scopes: null                           # G8: must include openid and offline_access (Requirement 6.7); "" for the default, which does
+  allowed_email_domains: null            # G8: bare domains, such as dot.ohio.gov
+  groups_claim: null                     # G8: the id_token claim the group rules match; "" for the default, groups
+  userinfo_fallback: null                # G8: true if the IdP leaves email or groups out of the id_token
 
 environments:
   prod:

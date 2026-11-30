@@ -54,11 +54,23 @@ variable "gcp" {
 }
 
 variable "oidc" {
-  description = "The settings file's oidc section: the identity provider developers sign in with."
+  description = "The settings file's oidc section: the identity provider developers sign in with, and the sign-in settings copied from the GCP build."
   type = object({
     issuer = string
+    # A list, or "" when the GCP build doesn't set it.
+    scopes                = any
+    allowed_email_domains = any
+    # A string, or "".
+    groups_claim = any
+    # true, false, or "".
+    userinfo_fallback = any
   })
   nullable = false
+}
+
+variable "managed_settings" {
+  description = "config/managed-settings.yaml, decoded: the GCP build's managed settings policies, with task 11's model and catch-all changes. null until that file exists."
+  type        = any
 }
 
 variable "settings" {

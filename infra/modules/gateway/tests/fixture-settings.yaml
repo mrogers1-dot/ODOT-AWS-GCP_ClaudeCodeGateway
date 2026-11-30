@@ -30,6 +30,10 @@ gcp:
 
 oidc:
   issuer: https://idp.example.test/oidc
+  scopes: [openid, profile, email, offline_access, groups]
+  allowed_email_domains: [example.test]
+  groups_claim: roles
+  userinfo_fallback: true
 
 environments:
   prod:

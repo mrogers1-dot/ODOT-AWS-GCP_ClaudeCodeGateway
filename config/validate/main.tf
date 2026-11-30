@@ -118,6 +118,26 @@ locals {
     )
   ]
 
+  # Requirements 6.7 and 6.9: the OIDC settings copied from the GCP build. null is pending,
+  # and "" means the GCP build doesn't set it, so the gateway's default applies.
+  oidc_unset = { for k in ["scopes", "allowed_email_domains", "groups_claim", "userinfo_fallback"] : k => try(local.s.oidc[k] == null || local.s.oidc[k] == "", true) }
+  # The gateway requires openid, and offline_access gives the refresh tokens that renew
+  # sessions without a browser sign-in each hour.
+  oidc_scopes_ok = local.oidc_unset.scopes || try(
+    length(local.s.oidc.scopes) > 0 && alltrue([for s in local.s.oidc.scopes : can(regex("^\\S+$", s))]) &&
+    contains(local.s.oidc.scopes, "openid") && contains(local.s.oidc.scopes, "offline_access"),
+    false
+  )
+  # Bare domains: the gateway refuses to start on one with an @ or a space.
+  oidc_domains_ok = local.oidc_unset.allowed_email_domains || try(
+    length(local.s.oidc.allowed_email_domains) > 0 &&
+    alltrue([for d in local.s.oidc.allowed_email_domains : can(regex("^(?i)[a-z0-9-]+(\\.[a-z0-9-]+)+$", d))]),
+    false
+  )
+  # A flat claim name or a JSON pointer, such as /resource_access/gateway/roles.
+  oidc_groups_claim_ok = local.oidc_unset.groups_claim || try(can(regex("^\\S+$", local.s.oidc.groups_claim)), false)
+  oidc_userinfo_ok     = local.oidc_unset.userinfo_fallback || try(local.s.oidc.userinfo_fallback == true || local.s.oidc.userinfo_fallback == false, false)
+
   # Requirement 8.9: the shared tags in the settings file. Each stack adds Environment and
   # TerraformStack itself.
   tag_keys = join(",", sort(keys(try(local.s.project.tags, {}))))
@@ -254,6 +274,22 @@ output "result" {
   precondition {
     condition     = length(local.bad_bedrock) == 0
     error_message = "Not valid bedrock settings: ${join("; ", local.bad_bedrock)}. Each environment's bedrock.enabled must be true or false, and when it's true, bedrock.region must be a US region such as us-east-2 (Requirement 5.14)."
+  }
+  precondition {
+    condition     = local.oidc_scopes_ok
+    error_message = "oidc.scopes must include openid and offline_access, or be \"\" for the gateway's default, which does (Requirement 6.7)."
+  }
+  precondition {
+    condition     = local.oidc_domains_ok
+    error_message = "oidc.allowed_email_domains must be bare domains, such as dot.ohio.gov, or \"\" for none."
+  }
+  precondition {
+    condition     = local.oidc_groups_claim_ok
+    error_message = "oidc.groups_claim must be a claim name or a JSON pointer, with no spaces, or \"\" for the default, groups."
+  }
+  precondition {
+    condition     = local.oidc_userinfo_ok
+    error_message = "oidc.userinfo_fallback must be true or false, or \"\" for the default, false."
   }
   precondition {
     condition     = length(local.bad_digests) == 0

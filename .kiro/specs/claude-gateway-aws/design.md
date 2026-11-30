@@ -486,7 +486,9 @@ oidc:
   client_secret: $${OIDC_CLIENT_SECRET}
   # scopes must include offline_access (or the IdP's equivalent) so the CLI can refresh
   # silently each hour (Requirement 6.7)
-  # <scopes, allowed_email_domains, groups_claim, userinfo_fallback: from the GCP build>
+  # scopes, allowed_email_domains, groups_claim, userinfo_fallback: from the GCP build,
+  # through the settings file's oidc section. One set to "" is left out, so the gateway's
+  # default applies; the default scopes include offline_access
 
 session:
   jwt_secret: $${GATEWAY_JWT_SECRET}
@@ -529,7 +531,8 @@ ${managed_block}                      # managed.policies etc., copied from the G
                                       #   or inside the policy's list when that excludes it
                                       # - in every policy's env: ANTHROPIC_DEFAULT_OPUS_MODEL,
                                       #   ANTHROPIC_DEFAULT_SONNET_MODEL, and ANTHROPIC_DEFAULT_HAIKU_MODEL
-                                      #   from models.default_*, and OTEL_LOG_USER_PROMPTS,
+                                      #   from models.default_*, except where the policy sets its own,
+                                      #   under the key the file uses (code, cli, or settings), and OTEL_LOG_USER_PROMPTS,
                                       #   OTEL_LOG_ASSISTANT_RESPONSES, OTEL_LOG_TOOL_DETAILS,
                                       #   OTEL_LOG_TOOL_CONTENT, and OTEL_LOG_RAW_API_BODIES set to "0"
                                       #   (Requirement 9.8)
@@ -761,7 +764,7 @@ docs/
 - Runs from the admin workstation with an SSO profile for `577881328002` / `AdministratorAccess`.
 - Apply order: `bootstrap` → `network` → DOT Netops routing → `envs/dev` → `envs/prod`.
 - Every setting comes from [`config/settings.yaml`](#settings-file). There are no `.tfvars` files.
-- The gateway module's inputs are the environment name, that environment's section of the settings file, the shared sections it needs (`project`, for its name, `aws`, `netops`, `gcp`, and `oidc`), and the network stack's outputs (`vpc_id`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`), which the environment root reads from the network stack's remote state. The root sets `project.tags` through the provider's `default_tags`, so the module doesn't take them. The module declares typed variables, so a wrong type or a missing key stops `terraform plan` with a clear message. A `null` value passes the types; each resource that needs one refuses it with a precondition that names the setting, so a targeted apply of resources that need no undecided value still works. The gateway's `managed` policy block, copied from the GCP build, will be a separate file next to the settings file when Luke shares it (G8).
+- The gateway module's inputs are the environment name, that environment's section of the settings file, the shared sections it needs (`project`, for its name, `aws`, `netops`, `gcp`, and `oidc`), and the network stack's outputs (`vpc_id`, `app_subnet_ids`, `alb_subnet_ids`, `alb_subnet_cidrs`, `data_subnet_ids`), which the environment root reads from the network stack's remote state. The root sets `project.tags` through the provider's `default_tags`, so the module doesn't take them. The module declares typed variables, so a wrong type or a missing key stops `terraform plan` with a clear message. A `null` value passes the types; each resource that needs one refuses it with a precondition that names the setting, so a targeted apply of resources that need no undecided value still works. The gateway's `managed` policy block, copied from the GCP build, will be a separate file next to the settings file when Luke shares it (G8): `config/managed-settings.yaml`. The root passes it decoded as the module's `managed_settings` input, `null` until the file exists, and the task definition refuses to plan while it's `null`.
 - Module outputs: `alb_dns_name`, `acm_validation_records`, `task_role_arn`, `oidc_secret_arn`.
 - Both environments use the module by relative path. Once the code is in a Git repository, Production can pin the module to a release tag so that a module change reaches Production only when its tag is bumped.
 
@@ -776,7 +779,7 @@ docs/
 | `netops` | Transit Gateway, state network prefix list, Resolver rules, Route 53 Profile (referenced, never changed) | `network`, environments |
 | `network` | VPC CIDR, AZ IDs, subnet CIDRs per tier, flow log retention | `network` |
 | `images` | Pinned Claude Code version and AWS CLI image tag | `build.ps1` scripts |
-| `gcp`, `oidc` | Workload identity pool, pool project number, identity provider issuer | Environments |
+| `gcp`, `oidc` | Workload identity pool, pool project number, identity provider issuer, and the sign-in settings copied from the GCP build (`scopes`, `allowed_email_domains`, `groups_claim`, `userinfo_fallback`; `""` where it sets none) | Environments |
 | `environments.prod`, `environments.dev` | Hostname, task counts and size, session length, image digests, database settings (including `credential_generation`, the password rotation count), log retention, alert addresses and whether Inspector findings alert (`alerts.inspector_findings`), OIDC client ID, Vertex AI project, provider, service account, and region, the allowed and default models, and the Bedrock fallback switch and region | That environment's stack only |
 
 How it works:
@@ -785,7 +788,7 @@ How it works:
 - An environment stack reads only its own section under `environments`, so editing Development's settings can't change Production's plan.
 - `null` means "not decided yet", and the comment next to it names the open question that decides it. A stack refuses to apply while a value it needs is `null`. `""` means "deliberately none".
 - No secrets go in the file. `config/validate.ps1` fails on any key that looks like one.
-- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that `database.credential_generation` is a whole number of at least 1 and `alerts.inspector_findings` is `true` or `false`; that Production keeps at least 2 tasks and a Multi-AZ database; that `vertex_region` is `us`, never `global`; that every model in `models` is Claude 4.7 or later, in a recognized ID form, and that each default model is in `models.allowed`; that `bedrock.enabled` is `true` or `false`, with a US `bedrock.region` when it's `true`; that `project.tags` has exactly `Project`, `Owner`, and `ManagedBy`; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
+- `config/validate.ps1` checks the file with Terraform's YAML parser, the same one the stacks use. It confirms that CIDR blocks are valid, nested, and don't overlap; that there are exactly two AZ IDs; that hostnames and alert addresses are well formed; that the task counts, session length, and log retention are allowed values; that `database.credential_generation` is a whole number of at least 1 and `alerts.inspector_findings` is `true` or `false`; that Production keeps at least 2 tasks and a Multi-AZ database; that `vertex_region` is `us`, never `global`; that every model in `models` is Claude 4.7 or later, in a recognized ID form, and that each default model is in `models.allowed`; that `bedrock.enabled` is `true` or `false`, with a US `bedrock.region` when it's `true`; that each `oidc` sign-in setting is `null`, `""`, or well formed, with `scopes` including `openid` and `offline_access` and `allowed_email_domains` bare domains; that `project.tags` has exactly `Project`, `Owner`, and `ManagedBy`; and that image digests are `null` or `sha256:` digests. It then lists every value still `null`. Run it after every edit and before every `terraform plan`.
 
 ### Terraform state
 

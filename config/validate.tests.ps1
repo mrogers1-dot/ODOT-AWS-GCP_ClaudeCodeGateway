@@ -108,9 +108,51 @@ Describe 'config/validate.ps1' {
       Replace = @{ "    ManagedBy: terraform`n" = "    ManagedBy: terraform`n    CostCenter: `"1234`"`n" }
       Message = 'Not valid project.tags keys: CostCenter,ManagedBy,Owner,Project.'
     }
+    @{
+      Name    = 'OIDC scopes without offline_access'
+      Replace = @{ '  scopes: null                           # G8' = '  scopes: [openid, profile, email]       # G8' }
+      Message = 'oidc.scopes must include openid and offline_access'
+    }
+    @{
+      Name    = 'an allowed email domain with an @'
+      Replace = @{ '  allowed_email_domains: null            # G8' = '  allowed_email_domains: ["@dot.ohio.gov"] # G8' }
+      Message = 'oidc.allowed_email_domains must be bare domains'
+    }
+    @{
+      Name    = 'a groups_claim with a space'
+      Replace = @{ '  groups_claim: null                     # G8' = '  groups_claim: "my groups"              # G8' }
+      Message = 'oidc.groups_claim must be a claim name'
+    }
+    @{
+      Name    = 'a userinfo_fallback that isn''t true or false'
+      Replace = @{ '  userinfo_fallback: null                # G8' = '  userinfo_fallback: "yes"               # G8' }
+      Message = 'oidc.userinfo_fallback must be true or false'
+    }
   ) {
     $r = Invoke-Validate $Replace
     $r.ExitCode | Should -Be 1 -Because $r.Output
     $r.Output | Should -Match ([regex]::Escape($Message))
+  }
+
+  It 'accepts the OIDC settings a GCP build could carry over' {
+    # Requirement 6.9: a custom scope list, a domain list, a nested groups claim, and
+    # userinfo on, as the GCP build might set them.
+    $r = Invoke-Validate @{
+      '  scopes: null                           # G8' = '  scopes: [openid, profile, email, offline_access, groups] # G8'
+      '  allowed_email_domains: null            # G8' = '  allowed_email_domains: [dot.ohio.gov, DOT.State.OH.US] # G8'
+      '  groups_claim: null                     # G8' = '  groups_claim: /resource_access/gateway/roles # G8'
+      '  userinfo_fallback: null                # G8' = '  userinfo_fallback: true                # G8'
+    }
+    $r.ExitCode | Should -Be 0 -Because $r.Output
+  }
+
+  It 'accepts "" for each OIDC setting the GCP build doesn''t set' {
+    $r = Invoke-Validate @{
+      '  scopes: null                           # G8' = '  scopes: ""                             # G8'
+      '  allowed_email_domains: null            # G8' = '  allowed_email_domains: ""              # G8'
+      '  groups_claim: null                     # G8' = '  groups_claim: ""                       # G8'
+      '  userinfo_fallback: null                # G8' = '  userinfo_fallback: ""                  # G8'
+    }
+    $r.ExitCode | Should -Be 0 -Because $r.Output
   }
 }

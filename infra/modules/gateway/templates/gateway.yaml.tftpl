@@ -1,0 +1,66 @@
+# gateway.yaml for ${name}, rendered by Terraform from
+# infra/modules/gateway/templates/gateway.yaml.tftpl (Requirement 7.4). It holds no
+# secrets: the gateway expands each $${...} at boot from a variable ECS injects from
+# Secrets Manager (Requirement 7.3). Values are written with jsonencode, which YAML reads.
+
+listen:
+  host: 0.0.0.0
+  port: 8080
+  public_url: ${jsonencode(public_url)}
+  # Requirement 3.8: the load balancer's subnets, so the real client IP is recorded.
+  trusted_proxies: ${jsonencode(trusted_proxies)}
+
+# Requirement 1.5: the state network ranges the load balancer admits.
+access_control:
+  allow_cidrs: ${jsonencode(allow_cidrs)}
+
+oidc:
+  issuer: ${jsonencode(oidc_issuer)}
+  client_id: ${jsonencode(oidc_client_id)}
+  client_secret: "$${OIDC_CLIENT_SECRET}"
+  # Copied from the GCP build (Requirements 6.7 and 6.9). One it doesn't set is left out,
+  # so the gateway's default applies; the default scopes include offline_access.
+%{ for key, value in oidc_options ~}
+  ${key}: ${jsonencode(value)}
+%{ endfor ~}
+
+session:
+  jwt_secret: "$${GATEWAY_JWT_SECRET}"
+  # Requirement 6.6: a developer removed from the IdP loses access within the hour.
+  ttl_hours: ${session_ttl_hours}
+
+store:
+  # Requirement 4.4. No sslrootcert: the RDS CA comes from NODE_EXTRA_CA_CERTS.
+  postgres_url: ${jsonencode("postgres://gateway@${db_host}:5432/claude_gateway?sslmode=verify-full")}
+  password: "$${GATEWAY_DB_PASSWORD}"
+  # Requirement 4.7: longer than a Multi-AZ failover.
+  readiness_grace_seconds: 300
+
+upstreams:
+  # Requirements 5.1 and 5.9: the US multi-region endpoint, never global.
+  - name: vertex-us
+    provider: vertex
+    region: ${jsonencode(vertex_region)}
+    project_id: ${jsonencode(vertex_project_id)}
+    auth: {}
+%{ if bedrock.enabled ~}
+  # Requirement 5.14: tried only when vertex-us fails. In a US region, the built-in model
+  # IDs map to us.anthropic.* inference profiles. Signed with the task role.
+  - name: bedrock-fallback
+    provider: bedrock
+    region: ${jsonencode(bedrock.region)}
+    auth: {}
+%{ endif ~}
+
+# Requirement 5.10: only these models, by their built-in IDs. Any other gets 400.
+auto_include_builtin_models: false
+models:
+%{ for id in models ~}
+  - id: ${jsonencode(id)}
+%{ endfor ~}
+
+# The GCP build's managed settings, with the default models and content logging off in
+# every policy (Requirements 5.10 and 9.8).
+${yamlencode({ managed = managed })}
+# No admin block, so no spend limits (Requirement 12.4), and no telemetry block, so
+# nothing is forwarded over OTLP (Requirement 9.5).

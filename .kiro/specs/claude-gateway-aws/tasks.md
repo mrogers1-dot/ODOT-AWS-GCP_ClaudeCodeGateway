@@ -28,7 +28,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
    The design says the spike runs "before its full stack" but not how.
 3. **Scripted checks.** Verification steps that are only commands (1, 3, 4, 5, 6, the Bedrock logging check, and the marker search) become scripts in a new `verify/` folder, so each is the Red and Green check for the task that needs it. The other steps stay manual and are written up in the runbook.
-4. **Settings the design implies but doesn't name.** `database.credential_generation` (the design first called it `db_password_version`) counts database password rotations. Its name avoids `password`, `secret`, and `token`, which `config/validate.ps1` rejects as secret-like. `alerts.inspector_findings` is `true` for Production and `false` for Development, because the environment roots may differ only in their settings (Requirement 10.2). The GCP build's managed settings go in `config/managed-settings.yaml`, the file "next to the settings file" the design mentions.
+4. **Settings the design implies but doesn't name.** `database.credential_generation` (the design first called it `db_password_version`) counts database password rotations. Its name avoids `password`, `secret`, and `token`, which `config/validate.ps1` rejects as secret-like. `alerts.inspector_findings` is `true` for Production and `false` for Development, because the environment roots may differ only in their settings (Requirement 10.2). The GCP build's managed settings go in `config/managed-settings.yaml`, the file "next to the settings file" the design mentions. The GCP build's OIDC sign-in settings, which the design's `gateway.yaml` template takes "from the GCP build", go in the shared `oidc` section as `scopes`, `allowed_email_domains`, `groups_claim`, and `userinfo_fallback`, `null` until G8, and `""` for one the GCP build doesn't set.
 
 ## Tasks
 
@@ -269,7 +269,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. Each role's policies are inline: `aws_iam_role_policy.execution`, and for the task role `aws_iam_role_policy.task` (the token) and `aws_iam_role_policy.bedrock` (only while `bedrock.enabled` is `true`). `settings.tf` now builds the Google audience (`local.google_audience`, null while a value it needs is) and names the two shared repositories (`local.repositories`), which task 10.10 also uses. The network check's targeted plan in `tests/inputs.tftest.hcl` now includes the execution role's policy, and the plan's decision 2 and tasks 12, 13, and 17 say so. `tests/iam.tftest.hcl` checks the policies. A plan can't show that a role has no other policy, so `tests/iam.tests.ps1` (Pester) reads the code for every policy attached to either role.
   - _Requirements: 8.2, 8.3, 8.4, 5.14, 5.15, 13.7_
 
-- [ ] 10.9 `gateway.yaml` and Google credential templates
+- [x] 10.9 `gateway.yaml` and Google credential templates
   - **Red:** a test renders both templates and checks the result with `yamldecode` and `jsondecode`:
     - `listen.public_url` is the environment's Public URL, `trusted_proxies` are the load balancer subnet CIDRs, and `access_control.allow_cidrs` are the state prefix list's entries;
     - `session.ttl_hours` is 1, and OIDC `scopes` include `offline_access` or the IdP's equivalent;
@@ -281,7 +281,8 @@ The design leaves these open. Each is easy to change before the task that depend
     - the credential file has the design's audience, token URL, impersonation URL, and `credential_source.file` of `/run/gcp/token`.
   - **Green:** `templates/gateway.yaml.tftpl` and `templates/gcp-credentials.json.tftpl`, rendered with `templatefile()`.
   - **Refactor:** move the policy merging (defaults and `OTEL_LOG_*` into every policy) into one local.
-  - _Requirements: 1.5, 2.5, 3.8, 4.4, 4.7, 5.1, 5.3, 5.9, 5.10, 5.12, 5.14, 5.15, 6.6, 6.7, 7.4, 9.5, 9.7, 9.8, 12.4_
+  - Done. `ecs.tf` renders `local.gateway_yaml` and `local.gcp_credentials_json`, each `null` while a value it needs is, and merges the policies in `local.managed`. A policy's own `ANTHROPIC_DEFAULT_*_MODEL` value stays; the `OTEL_LOG_*` variables are always `"0"`. The variables go under the key the file uses (`code`, `cli`, or `settings`), and a file that uses more than one stops the task definition, as it would stop the gateway. `data.tf` reads the prefix list's entries. The four OIDC sign-in settings (decision 4) are new in `config/settings.yaml`, checked by `config/validate.ps1`, and `managed_settings` is a new module input, `null` until task 11; the task definition names each while it's `null`. `settings.tf` now builds the Google provider's name once, and the task role's audience from it. `tests/templates.tftest.hcl` checks the rendered files against `tests/fixture-managed-settings.yaml`.
+  - _Requirements: 1.5, 2.5, 3.8, 4.4, 4.7, 5.1, 5.3, 5.9, 5.10, 5.12, 5.14, 5.15, 6.6, 6.7, 6.9, 7.4, 9.5, 9.7, 9.8, 12.4_
 
 - [ ] 10.10 ECS cluster, task definition, and service
   - **Red:** a test expects:
@@ -314,7 +315,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
 - [ ] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)
   - **Red:** `infra/envs/roots.tests.ps1` (Pester) compares the two roots and fails if they differ in anything but the environment name and the state key. A `terraform test` in each root, with the network remote state overridden, expects default tags `project.tags` plus `Environment` and `TerraformStack = envs/<env>`, and expects the module to receive only that environment's section.
-  - **Green:** `backend.tf` (keys `claude-gateway/dev.tfstate` and `claude-gateway/prod.tfstate`), `providers.tf`, and `main.tf`, which decodes the settings once and calls the module by relative path.
+  - **Green:** `backend.tf` (keys `claude-gateway/dev.tfstate` and `claude-gateway/prod.tfstate`), `providers.tf`, and `main.tf`, which decodes the settings once and calls the module by relative path. It passes `config/managed-settings.yaml`, decoded, as `managed_settings`, or `null` while the file doesn't exist (task 11).
   - **Refactor:** none expected.
   - _Requirements: 10.2, 13.1, 8.9_
 

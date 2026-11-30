@@ -5,13 +5,14 @@
 mock_provider "aws" {}
 
 variables {
-  environment = "prod"
-  project     = yamldecode(file("tests/fixture-settings.yaml")).project
-  aws         = yamldecode(file("tests/fixture-settings.yaml")).aws
-  netops      = yamldecode(file("tests/fixture-settings.yaml")).netops
-  gcp         = yamldecode(file("tests/fixture-settings.yaml")).gcp
-  oidc        = yamldecode(file("tests/fixture-settings.yaml")).oidc
-  settings    = yamldecode(file("tests/fixture-settings.yaml")).environments.prod
+  environment      = "prod"
+  project          = yamldecode(file("tests/fixture-settings.yaml")).project
+  aws              = yamldecode(file("tests/fixture-settings.yaml")).aws
+  netops           = yamldecode(file("tests/fixture-settings.yaml")).netops
+  gcp              = yamldecode(file("tests/fixture-settings.yaml")).gcp
+  oidc             = yamldecode(file("tests/fixture-settings.yaml")).oidc
+  settings         = yamldecode(file("tests/fixture-settings.yaml")).environments.prod
+  managed_settings = yamldecode(file("tests/fixture-managed-settings.yaml"))
   network = {
     vpc_id           = "vpc-mock"
     app_subnet_ids   = ["subnet-app-az1", "subnet-app-az2"]
@@ -72,9 +73,10 @@ run "pending_values_are_each_named" {
   command = plan
 
   variables {
-    gcp      = run.pending_values.gcp
-    oidc     = run.pending_values.oidc
-    settings = run.pending_values.settings
+    gcp              = run.pending_values.gcp
+    oidc             = run.pending_values.oidc
+    settings         = run.pending_values.settings
+    managed_settings = null
   }
 
   # Only the task role fails: Terraform doesn't plan the task definition, which names the
@@ -84,6 +86,11 @@ run "pending_values_are_each_named" {
   assert {
     condition = toset(local.task_definition_missing) == toset([
       "oidc.issuer",
+      "oidc.scopes",
+      "oidc.allowed_email_domains",
+      "oidc.groups_claim",
+      "oidc.userinfo_fallback",
+      "config/managed-settings.yaml",
       "gcp.pool_project_number",
       "gcp.workload_identity_pool_id",
       "environments.prod.oidc.client_id",
@@ -98,7 +105,12 @@ run "pending_values_are_each_named" {
       "environments.prod.gateway.gateway_image_digest",
       "environments.prod.gateway.refresher_image_digest",
     ])
-    error_message = "The task definition must name each OIDC, Google, Vertex AI, model, and image digest setting that's null: ${join(", ", local.task_definition_missing)}."
+    error_message = "The task definition must name each OIDC, Google, Vertex AI, model, image digest, and managed settings value that's null: ${join(", ", local.task_definition_missing)}."
+  }
+  assert {
+    # Rendered only once every value they need is decided.
+    condition     = local.gateway_yaml == null && local.gcp_credentials_json == null
+    error_message = "gateway.yaml and the Google credential file must be null while a value they need is."
   }
   assert {
     condition = toset(local.task_role_missing) == toset([
@@ -116,9 +128,10 @@ run "network_check_resources_plan_with_pending_values" {
   command = plan
 
   variables {
-    gcp      = run.pending_values.gcp
-    oidc     = run.pending_values.oidc
-    settings = run.pending_values.settings
+    gcp              = run.pending_values.gcp
+    oidc             = run.pending_values.oidc
+    settings         = run.pending_values.settings
+    managed_settings = null
   }
 
   plan_options {

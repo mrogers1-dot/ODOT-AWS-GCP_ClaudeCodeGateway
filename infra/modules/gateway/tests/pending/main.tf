@@ -19,7 +19,7 @@ output "gcp" {
 }
 
 output "oidc" {
-  value = merge(var.oidc, { issuer = null })
+  value = merge(var.oidc, { issuer = null, scopes = null, allowed_email_domains = null, groups_claim = null, userinfo_fallback = null })
 }
 
 output "settings" {

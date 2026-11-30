@@ -20,8 +20,35 @@ locals {
   # Where this environment's settings are in config/settings.yaml, for error messages.
   env_path = "environments.${var.environment}"
 
-  # The gateway's hostname (Requirement 13.2), which the certificate names.
-  hostname = var.settings.hostname
+  # The gateway's hostname (Requirement 13.2), which the certificate names, and its Public
+  # URL (Requirement 2.5).
+  hostname   = var.settings.hostname
+  public_url = "https://${var.settings.hostname}"
+
+  # Sign-in (Requirements 6.6, 6.7, and 6.9). The options are copied from the GCP build;
+  # "" means it doesn't set one, so gateway.yaml leaves it out and the gateway's default
+  # applies.
+  oidc_issuer    = var.oidc.issuer
+  oidc_client_id = var.settings.oidc.client_id
+  oidc_options = {
+    scopes                = var.oidc.scopes
+    allowed_email_domains = var.oidc.allowed_email_domains
+    groups_claim          = var.oidc.groups_claim
+    userinfo_fallback     = var.oidc.userinfo_fallback
+  }
+  session_ttl_hours = var.settings.gateway.session_ttl_hours
+
+  # This environment's Vertex AI project and endpoint, and the service account it acts as.
+  vertex_project_id     = var.settings.gcp.vertex_project_id
+  vertex_region         = var.settings.gcp.vertex_region
+  service_account_email = var.settings.gcp.service_account_email
+
+  # The models developers may use, and the defaults sessions start on (Requirements 5.8
+  # and 5.10).
+  models = var.settings.models
+
+  # The GCP build's managed settings policies (task 11).
+  managed_settings = var.managed_settings
 
   # How long the environment keeps its logs: CloudWatch log groups and ALB access logs.
   log_retention_days = var.settings.logs.retention_days
@@ -74,18 +101,27 @@ locals {
     "${local.env_path}.models.default_haiku"           = var.settings.models.default_haiku
     "${local.env_path}.gateway.gateway_image_digest"   = var.settings.gateway.gateway_image_digest
     "${local.env_path}.gateway.refresher_image_digest" = var.settings.gateway.refresher_image_digest
+    "oidc.scopes"                                      = var.oidc.scopes
+    "oidc.allowed_email_domains"                       = var.oidc.allowed_email_domains
+    "oidc.groups_claim"                                = var.oidc.groups_claim
+    "oidc.userinfo_fallback"                           = var.oidc.userinfo_fallback
+    # Not in config/settings.yaml: the file task 11 creates.
+    "config/managed-settings.yaml" = var.managed_settings
   })
 
   task_role_missing       = [for path, value in local.google_audience_settings : path if value == null]
   task_definition_missing = [for path, value in local.task_definition_settings : path if value == null]
 
-  # GCP_TOKEN_AUDIENCE: the audience the refresher asks AWS tokens for, and the only one
-  # the task role allows. It's this environment's Workload Identity provider, in the form
-  # Google's docs give for the aud claim. Null while a value it's built from is, so the
-  # plan still works for the resources that don't use it.
-  google_audience = length(local.task_role_missing) > 0 ? null : join("/", [
-    "https://iam.googleapis.com/projects/${var.gcp.pool_project_number}",
+  # This environment's Workload Identity provider, by its full resource name: the Google
+  # credential file's audience. Null while a value it's built from is, so the plan still
+  # works for the resources that don't use it.
+  google_provider = length(local.task_role_missing) > 0 ? null : join("/", [
+    "//iam.googleapis.com/projects/${var.gcp.pool_project_number}",
     "locations/global/workloadIdentityPools/${var.gcp.workload_identity_pool_id}",
     "providers/${var.settings.gcp.workload_identity_provider_id}",
   ])
+  # GCP_TOKEN_AUDIENCE: the audience the refresher asks AWS tokens for, and the only one
+  # the task role allows. The same provider, in the form Google's docs give for the aud
+  # claim.
+  google_audience = local.google_provider == null ? null : "https:${local.google_provider}"
 }
