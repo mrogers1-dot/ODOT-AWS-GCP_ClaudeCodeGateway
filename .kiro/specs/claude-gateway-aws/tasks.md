@@ -222,7 +222,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `tests/security_groups.tftest.hcl` checks each rule's values. "Only these rules" can't be seen in a plan, so `tests/security_groups.tests.ps1` (Pester) reads the module's code: exactly the six rule resources, none with `count` or `for_each`, no `aws_security_group_rule`, no inline rules on the groups, and no prefix list ID typed into the code.
   - _Requirements: 8.1, 1.4, 4.2, 8.4, 13.7_
 
-- [ ] 10.4 Certificate
+- [x] 10.4 Certificate
   - **Red:** a test expects an ACM certificate for exactly the environment's hostname, DNS validation, RSA 2048, a validation resource, and an `acm_validation_records` output.
   - **Green:** `acm.tf`.
   - _Requirements: 2.1, 2.7, 13.2_

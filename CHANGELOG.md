@@ -8,6 +8,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.4: the environment's certificate in the gateway module (`acm.tf`). It's an ACM public certificate for exactly the environment's hostname, from its settings section, with no other names, DNS validation, an RSA 2048 key, and a `Name` tag. `aws_acm_certificate_validation` makes the apply wait until the validation CNAME is in public DNS. The module's first output, `acm_validation_records`, lists each record's name, type, and value for the DNS handoff (task 14). `tests/acm.tftest.hcl` (5 runs) checks Production's and Development's certificates, the validation resource, and the output. Each run failed first. Seven deliberate mistakes were each caught: the hostname typed into the code, a wildcard alternative name, an EC key, email validation, the validation resource given the certificate's ID instead of its ARN, the output's value replaced, and the `Name` tag dropped.
 - Task 10.3: the environment's security group rules in the gateway module (`security_groups.tf`), each its own `aws_vpc_security_group_*_rule` resource:
   - `claude-gateway-<env>-alb`: TCP 443 in from the state network prefix list, taken from the settings file; TCP 8080 out to the service group.
   - `claude-gateway-<env>-svc`: TCP 8080 in from the load balancer group; TCP 443 out to `0.0.0.0/0`; TCP 5432 out to the database group.

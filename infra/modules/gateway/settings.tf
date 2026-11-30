@@ -12,6 +12,9 @@ locals {
   # Where this environment's settings are in config/settings.yaml, for error messages.
   env_path = "environments.${var.environment}"
 
+  # The gateway's hostname (Requirement 13.2), which the certificate names.
+  hostname = var.settings.hostname
+
   account_id = var.aws.account_id
   region     = var.aws.region
 
