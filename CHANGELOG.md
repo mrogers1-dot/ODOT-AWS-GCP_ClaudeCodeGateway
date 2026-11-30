@@ -8,6 +8,12 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.3: the environment's security group rules in the gateway module (`security_groups.tf`), each its own `aws_vpc_security_group_*_rule` resource:
+  - `claude-gateway-<env>-alb`: TCP 443 in from the state network prefix list, taken from the settings file; TCP 8080 out to the service group.
+  - `claude-gateway-<env>-svc`: TCP 8080 in from the load balancer group; TCP 443 out to `0.0.0.0/0`; TCP 5432 out to the database group.
+  - `claude-gateway-<env>-db`: TCP 5432 in from the service group, and no outbound rule. Terraform removes AWS's default allow-all egress rule when it creates a group.
+
+  `tests/security_groups.tftest.hcl` (4 runs) checks each rule's group, protocol, ports, and its one source or destination. `tests/security_groups.tests.ps1` (4 Pester checks) reads the code, because a plan can't show what isn't declared. It checks that there are exactly these six rules, no `count` or `for_each` on them, no `aws_security_group_rule`, no inline rules on the groups, and no prefix list ID typed into the code. The tests failed first with no rules. After Green, twelve deliberate mistakes were each caught. Among them: the load balancer open to `0.0.0.0/0`, the load balancer sending to the database, the database admitting the load balancer, HTTPS out widened to a port range, an inline allow-all egress block on the database group, and an extra egress rule. One mistake, a rule pointed at the wrong group, wasn't caught on the first attempt only because the planted change didn't alter the rule; replanted correctly, it was caught.
 - Task 10.2: the environment's KMS key in the gateway module (`kms.tf`), with alias `alias/claude-gateway-<env>` and automatic rotation. Its policy has three statements:
   - the account root administers it with `kms:*`, so IAM policies apply;
   - CloudWatch Logs in us-east-2 may use it only for this environment's log groups, `/ecs/claude-gateway-<env>` and `/aws/rds/instance/claude-gateway-<env>/*`, through `kms:EncryptionContext:aws:logs:arn`;

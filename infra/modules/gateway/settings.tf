@@ -18,6 +18,10 @@ locals {
   # Design, D7: false switches the environment back to AWS-managed keys.
   use_customer_managed_key = var.settings.use_customer_managed_key
 
+  # DOT Netops' prefix list for the state network, the only source the load balancer
+  # admits (Requirement 1.4). Referenced, never changed (Requirement 10.3).
+  state_network_prefix_list_id = var.netops.state_network_prefix_list_id
+
   # The task's size (Requirement 13.6).
   task_cpu        = var.settings.gateway.cpu
   task_memory_mib = var.settings.gateway.memory_mib

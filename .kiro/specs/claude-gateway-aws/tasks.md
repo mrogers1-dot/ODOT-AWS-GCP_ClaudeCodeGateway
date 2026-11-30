@@ -215,10 +215,11 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Refactor:** name the log groups the policy refers to in `settings.tf`, so the policy and the resources use the same names. The policy is written with `jsonencode()`, as in the bootstrap and network stacks, not `aws_iam_policy_document`: the mock provider returns a random string for that data source's JSON, so no test could read the policy.
   - _Requirements: 8.7, 8.4, 13.7_
 
-- [ ] 10.3 Security groups
+- [x] 10.3 Security groups
   - **Red:** a test expects the three groups and only these rules: load balancer 443 in from `pl-0082be12f935f8c02` and 8080 out to the service group; service 8080 in from the load balancer group, 443 out to `0.0.0.0/0`, and 5432 out to the database group; database 5432 in from the service group and no outbound rules.
   - **Green:** `security_groups.tf`, using separate rule resources.
   - **Refactor:** none expected.
+  - Done. `tests/security_groups.tftest.hcl` checks each rule's values. "Only these rules" can't be seen in a plan, so `tests/security_groups.tests.ps1` (Pester) reads the module's code: exactly the six rule resources, none with `count` or `for_each`, no `aws_security_group_rule`, no inline rules on the groups, and no prefix list ID typed into the code.
   - _Requirements: 8.1, 1.4, 4.2, 8.4, 13.7_
 
 - [ ] 10.4 Certificate
