@@ -11,10 +11,10 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
 | Design | Drafted |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it. Task 6's request to them, [`docs/handoff-netops.md`](docs/handoff-netops.md), was sent on November 24, 2026. Task 7's token-refresher image (`images/token-refresher`) was built and pushed on November 27, 2026 as `claude-gateway-token-refresher:2.41.1-20261127-1`, and Inspector scanned it with no findings |
+| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it. Task 6's request to them, [`docs/handoff-netops.md`](docs/handoff-netops.md), was sent on November 24, 2026. Task 7's token-refresher image (`images/token-refresher`) was built and pushed on November 27, 2026 as `claude-gateway-token-refresher:2.41.1-20261127-1`, and Inspector scanned it with no findings. Task 9's promotion script, `images/promote.ps1`, was written on November 30, 2026, and is first run for Production (task 18) |
 | Production go-live | Not scheduled |
 
-Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Last updated November 30, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture at a glance
 
@@ -56,6 +56,8 @@ Last updated November 24, 2026. Every change is recorded in [CHANGELOG.md](CHANG
 ├── .gitattributes                     Keeps shell scripts LF, which the Linux images need
 ├── images/                            Container builds and the promotion script
 │   ├── ImageTags.psm1                 Numbers image tags for the build and promotion scripts
+│   ├── promote.ps1                    Checks a tested digest's Inspector scan and findings, then adds a prod-* tag
+│   ├── Findings.psm1                  promote.ps1's finding check and the CHANGELOG.md exception format
 │   └── token-refresher/               The token-refresher image, its build.ps1, and its tests
 ├── docs/                              Handoffs to other teams, developer setup, runbook
 ├── verify/                            Scripted verification checks

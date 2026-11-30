@@ -4,6 +4,27 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-11-30
+
+### Added
+
+- Task 9: the promotion script, `images/promote.ps1`, not yet run against ECR. Given a repository and a digest, it:
+  - refuses a repository other than the project's two, or a digest that isn't `sha256:` and 64 lowercase hex characters, before calling AWS;
+  - refuses a digest that isn't in the repository;
+  - refuses the digest unless Inspector's scan of it is `ACTIVE` with reason `SUCCESSFUL`. While a scan is pending it says to try again; once monitoring has ended (`INACTIVE`, for example `SCAN_ELIGIBILITY_EXPIRED`) it says to rebuild, because Inspector has closed that image's findings;
+  - lists the digest's active Critical, High, and untriaged findings. Untriaged findings are warnings. It refuses while any Critical or High finding isn't accepted, and lists each one's ID, severity, vulnerability, and reason;
+  - adds `prod-<yyyymmdd>-<n>` with the next free `n` to the same digest, through `ecr put-image` with the digest's own manifest and `--image-digest`, so ECR refuses the tag for any other manifest. It changes no other tag, and `-WhatIf` runs every check without tagging. A digest that already has a `prod-*` tag is checked again but gets no second tag;
+  - prints the `environments.prod.gateway` setting to change next.
+- `images/Findings.psm1`: the finding check, which makes no AWS call. `Read-FindingException` reads the exception lines in `CHANGELOG.md`, and `Resolve-Finding` decides each finding. A finding is accepted only when its ID is passed with `-AcceptFinding` and an exception line names that exact ID, gives a reason, and has a real expiry date that's today or later. An exception line is:
+  - `- Finding exception: <finding ID>, expires <yyyy-mm-dd>: <reason>`
+  - The finding ID is the last part of the Inspector finding ARN, which the script lists. It belongs to one digest, so a rebuilt image needs new exceptions. The runbook (task 16) will document the format.
+- Tests: `images/promote.tests.ps1` (23 tests) runs the script with a stub `aws` that answers as ECR and Inspector do, and with PATH reaching only Terraform and System32. It checks Inspector's filters exactly, because a filter that matched nothing would let any image through. `images/Findings.tests.ps1` (16) tests the finding check with no stub. The script tests failed first with no script. The already-promoted test failed while the script tagged the digest again. The finding tests failed with no module. After Green, eight deliberate mistakes in the finding check and six in the script were each caught. One of them, passing every blocking finding as accepted to the check, wasn't caught at first, so a script test was added for a current exception without `-AcceptFinding`. Another, matching exception IDs by prefix, was caught only by chance, so a finding test now has an exception whose ID is the start of the finding's.
+- `Set-TerraformOnlyPath` in `infra/tests/TerraformCode.psm1`: points PATH at System32 and a `terraform.cmd` that calls the real Terraform, so a script can read the settings but can't reach the real `docker` or `aws`. `images/token-refresher/build.tests.ps1` and the promotion tests use it.
+
+### Decided
+
+- `promote.ps1` doesn't tag a digest that already has a `prod-*` tag. It still checks the scan and findings, so running it again on a promoted digest is a safe way to confirm the digest can still be deployed. Task 9.1 and the design's release process now say so.
+
 ## 2026-11-27
 
 ### Infrastructure

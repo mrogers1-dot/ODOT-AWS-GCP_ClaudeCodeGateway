@@ -176,21 +176,22 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Green:** run `build.ps1`, set the digest in `environments.dev.gateway.gateway_image_digest`, and run `config/validate.ps1`. Inspector shows a completed scan.
   - _Requirements: 13.4_
 
-- [ ] 9. Promotion script (`images/promote.ps1`)
+- [x] 9. Promotion script (`images/promote.ps1`)
 
-- [ ] 9.1 Tests for the promotion script
+- [x] 9.1 Tests for the promotion script
   - `images/promote.tests.ps1` (Pester, with `aws` mocked) checks that the script:
     - stops when Inspector hasn't finished scanning the digest, or no longer monitors it (scan status not `ACTIVE`, for example `INACTIVE` with reason `EXPIRED`);
     - stops and lists the findings when the digest has active Critical or High findings;
     - continues when each finding is passed with `-AcceptFinding` and `CHANGELOG.md` has a matching exception with the finding ID, a reason, and an expiry date that hasn't passed;
     - stops when the exception is missing or expired;
-    - on success, adds `prod-<yyyymmdd>-<n>` to the same digest with the next free `n`, and changes no other tag.
+    - on success, adds `prod-<yyyymmdd>-<n>` to the same digest with the next free `n`, and changes no other tag;
+    - adds no second tag to a digest that already has a `prod-*` tag, but still checks it and still refuses it on a blocking finding.
   - **Red:** the tests fail with no script.
   - _Requirements: 8.13, 13.4_
 
-- [ ] 9.2 Write the promotion script
+- [x] 9.2 Write the promotion script
   - **Green:** write `promote.ps1`, and define the `CHANGELOG.md` exception line format it reads. The runbook (task 16) documents that format.
-  - **Refactor:** separate the finding check from the tagging so each is tested on its own.
+  - **Refactor:** separate the finding check from the tagging so each is tested on its own. The finding check is `images/Findings.psm1`, tested by `images/Findings.tests.ps1` with no AWS stub; the tagging is tested through the script with no findings.
   - _Requirements: 8.13_
 
 ### Phase 3: Environment module (Parallel; needs no AWS access)

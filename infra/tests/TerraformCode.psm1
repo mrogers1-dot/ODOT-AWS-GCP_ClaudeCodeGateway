@@ -43,4 +43,17 @@ function Read-Settings([string] $Path = (Join-Path $PSScriptRoot '..\..\config\s
   (($raw | Out-String).Trim() | ConvertFrom-Json) | ConvertFrom-Json
 }
 
-Export-ModuleMember -Function Get-TerraformCode, Get-TerraformBlock, Read-Settings
+# For tests of scripts that read the settings with Terraform but must reach no other tool,
+# such as the real docker or aws: points PATH at System32 and $Folder, which gets a
+# terraform.cmd that calls the real Terraform. Terraform's own folder isn't used, because
+# it can hold other tools, such as Chocolatey's docker shim. Returns the PATH it replaced.
+function Set-TerraformOnlyPath([Parameter(Mandatory)] [string] $Folder) {
+  $terraform = (Get-Command terraform.exe -CommandType Application | Select-Object -First 1).Source
+  New-Item -ItemType Directory -Force $Folder | Out-Null
+  Set-Content (Join-Path $Folder 'terraform.cmd') "@`"$terraform`" %*"
+  $previous = $env:PATH
+  $env:PATH = "$Folder;$(Join-Path $env:SystemRoot 'System32')"
+  $previous
+}
+
+Export-ModuleMember -Function Get-TerraformCode, Get-TerraformBlock, Read-Settings, Set-TerraformOnlyPath

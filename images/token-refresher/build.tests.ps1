@@ -1,11 +1,12 @@
 # Tests for images/token-refresher/build.ps1. They need neither Docker nor AWS: docker and
-# aws are replaced by stub functions, and while they run PATH holds only System32 and a
-# folder with a terraform.cmd, so the real tools can't be reached. Task 7.3 builds and
-# pushes the image for real.
+# aws are replaced by stub functions, and while they run PATH reaches only Terraform and
+# System32 (Set-TerraformOnlyPath), so the real tools can't be reached. Task 7.3 built
+# and pushed the image for real.
 #
 # Run with .\test.ps1 at the repository root.
 
 BeforeAll {
+  Import-Module (Join-Path $PSScriptRoot '..\..\infra\tests\TerraformCode.psm1') -Force
   $script:build = Join-Path $PSScriptRoot 'build.ps1'
   $script:settings = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\config\settings.yaml')
 
@@ -52,13 +53,8 @@ Describe 'images/token-refresher/build.ps1 signing in to ECR' {
   BeforeEach {
     $script:saved = @{}
     foreach ($name in 'PATH', 'DOCKER_CONFIG', 'DOCKER_HOST', 'AWS_CONFIG_FILE') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
-    # build.ps1 reads the settings with Terraform, so a terraform.cmd calls it by its full
-    # path. Terraform's own folder isn't put on PATH: it can hold other tools, such as
-    # Chocolatey's docker shim.
-    $bin = Join-Path $TestDrive 'bin'
-    New-Item -ItemType Directory -Force $bin | Out-Null
-    Set-Content (Join-Path $bin 'terraform.cmd') "@`"$((Get-Command terraform -CommandType Application).Source)`" %*"
-    $env:PATH = "$bin;$(Join-Path $env:SystemRoot 'System32')"
+    # build.ps1 reads the settings with Terraform; nothing else can be found.
+    $null = Set-TerraformOnlyPath (Join-Path $TestDrive 'bin')
     $env:DOCKER_CONFIG = $null
     $env:DOCKER_HOST = $null
     $env:AWS_CONFIG_FILE = Join-Path $TestDrive 'no-profiles'
