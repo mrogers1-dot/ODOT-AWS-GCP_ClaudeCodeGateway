@@ -1,0 +1,129 @@
+# Test inputs for the gateway module, shaped like config/settings.yaml with every value
+# decided. Values are made up but well formed. The prod-like environment has the Bedrock
+# fallback on and the dev-like one has it off. Tests change single values from here.
+
+project:
+  name: claude-gateway
+  tags:
+    Project: claude-gateway
+    Owner: odot-platform-team
+    ManagedBy: terraform
+
+aws:
+  account_id: "577881328002"
+  account_name: DOT-Web-Internal
+  region: us-east-2
+  sso_profile: dot-web-internal
+  state_bucket: claude-gateway-tfstate-577881328002
+
+netops:
+  transit_gateway_id: tgw-06ff2337c6cc6fb3e
+  state_network_prefix_list_id: pl-0082be12f935f8c02
+  resolver_rule_ids:
+    - rslvr-rr-bf8731d3e8a64c6f9
+    - rslvr-rr-cb95102f13704e90a
+  route53_profile_id: rp-6c18176043df4437
+
+gcp:
+  workload_identity_pool_id: aws-dot-web-internal
+  pool_project_number: "100000000001"
+
+oidc:
+  issuer: https://idp.example.test/oidc
+
+environments:
+  prod:
+    hostname: claude-gateway.internal.dot.state.oh.us
+    gateway:
+      min_tasks: 2
+      max_tasks: 4
+      cpu: 1024
+      memory_mib: 2048
+      session_ttl_hours: 1
+      gateway_image_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      refresher_image_digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    database:
+      instance_class: db.t4g.small
+      multi_az: true
+      engine_major_version: "18"
+      allocated_storage_gib: 20
+      max_allocated_storage_gib: 100
+      backup_retention_days: 14
+      maintenance_window: "sun:07:00-sun:08:00"
+      enhanced_monitoring_seconds: 60
+      credential_generation: 1
+    logs:
+      retention_days: 30
+    alerts:
+      critical_emails:
+        - critical@example.test
+      warning_emails:
+        - warning@example.test
+      inspector_findings: true
+    oidc:
+      client_id: prod-client-id
+    gcp:
+      vertex_project_id: fixture-vertex-project
+      workload_identity_provider_id: claude-gateway-prod
+      service_account_email: vertex-prod@fixture-vertex-project.iam.gserviceaccount.com
+      vertex_region: us
+    models:
+      allowed:
+        - claude-opus-4-8
+        - claude-sonnet-4-8
+        - claude-haiku-5-5
+      default_opus: claude-opus-4-8
+      default_sonnet: claude-sonnet-4-8
+      default_haiku: claude-haiku-5-5
+    bedrock:
+      enabled: true
+      region: us-east-2
+    use_customer_managed_key: true
+
+  dev:
+    hostname: claude-gateway-dev.internal.dot.state.oh.us
+    gateway:
+      min_tasks: 1
+      max_tasks: 2
+      cpu: 1024
+      memory_mib: 2048
+      session_ttl_hours: 1
+      gateway_image_digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      refresher_image_digest: "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    database:
+      instance_class: db.t4g.micro
+      multi_az: false
+      engine_major_version: "18"
+      allocated_storage_gib: 20
+      max_allocated_storage_gib: 100
+      backup_retention_days: 7
+      maintenance_window: "wed:07:00-wed:08:00"
+      enhanced_monitoring_seconds: 0
+      credential_generation: 1
+    logs:
+      retention_days: 30
+    alerts:
+      critical_emails:
+        - critical@example.test
+      warning_emails:
+        - warning@example.test
+      inspector_findings: false
+    oidc:
+      client_id: dev-client-id
+    gcp:
+      vertex_project_id: fixture-vertex-project
+      workload_identity_provider_id: claude-gateway-dev
+      service_account_email: vertex-dev@fixture-vertex-project.iam.gserviceaccount.com
+      vertex_region: us
+    models:
+      allowed:
+        - claude-opus-4-8
+        - claude-sonnet-4-8
+        - claude-haiku-5-5
+      default_opus: claude-opus-4-8
+      default_sonnet: claude-sonnet-4-8
+      default_haiku: claude-haiku-5-5
+    bedrock:
+      enabled: false
+      region: us-east-2
+    use_customer_managed_key: true

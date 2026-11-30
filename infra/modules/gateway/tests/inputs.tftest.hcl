@@ -1,0 +1,140 @@
+# Tests for the gateway module's inputs (task 10.1): a settings value that's still null
+# stops only the resources that use it. The mock AWS provider makes no AWS calls, so these
+# run anywhere: terraform -chdir=infra/modules/gateway test, or test.ps1.
+
+mock_provider "aws" {}
+
+variables {
+  environment = "prod"
+  project     = yamldecode(file("tests/fixture-settings.yaml")).project
+  aws         = yamldecode(file("tests/fixture-settings.yaml")).aws
+  netops      = yamldecode(file("tests/fixture-settings.yaml")).netops
+  gcp         = yamldecode(file("tests/fixture-settings.yaml")).gcp
+  oidc        = yamldecode(file("tests/fixture-settings.yaml")).oidc
+  settings    = yamldecode(file("tests/fixture-settings.yaml")).environments.prod
+  network = {
+    vpc_id           = "vpc-mock"
+    app_subnet_ids   = ["subnet-app-az1", "subnet-app-az2"]
+    alb_subnet_ids   = ["subnet-alb-az1", "subnet-alb-az2"]
+    alb_subnet_cidrs = ["10.231.230.128/26", "10.231.231.128/26"]
+    data_subnet_ids  = ["subnet-data-az1", "subnet-data-az2"]
+  }
+}
+
+run "valid_inputs_plan_in_full" {
+  command = plan
+
+  assert {
+    condition     = aws_ecs_task_definition.this.family == "claude-gateway-prod"
+    error_message = "With every setting decided, the plan must include the task definition claude-gateway-prod."
+  }
+  assert {
+    condition     = aws_iam_role.task.name == "claude-gateway-prod-task"
+    error_message = "With every setting decided, the plan must include the task role claude-gateway-prod-task."
+  }
+}
+
+run "environment_must_be_prod_or_dev" {
+  command = plan
+
+  variables {
+    environment = "staging"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "null_oidc_client_id_stops_the_task_definition" {
+  command = plan
+
+  variables {
+    settings = merge(var.settings, { oidc = { client_id = null } })
+  }
+
+  expect_failures = [aws_ecs_task_definition.this]
+
+  assert {
+    condition     = local.task_definition_missing == ["environments.prod.oidc.client_id"]
+    error_message = "The task definition's error must name environments.prod.oidc.client_id, and only it."
+  }
+}
+
+# Every GCP, IdP, model, and image digest value null, as in config/settings.yaml today.
+run "pending_values" {
+  command = plan
+
+  module {
+    source = "./tests/pending"
+  }
+}
+
+run "pending_values_are_each_named" {
+  command = plan
+
+  variables {
+    gcp      = run.pending_values.gcp
+    oidc     = run.pending_values.oidc
+    settings = run.pending_values.settings
+  }
+
+  # Only the task role fails: Terraform doesn't plan the task definition, which names the
+  # role, once the role has failed. So the task definition's list is checked directly.
+  expect_failures = [aws_iam_role.task]
+
+  assert {
+    condition = toset(local.task_definition_missing) == toset([
+      "oidc.issuer",
+      "gcp.pool_project_number",
+      "gcp.workload_identity_pool_id",
+      "environments.prod.oidc.client_id",
+      "environments.prod.gcp.vertex_project_id",
+      "environments.prod.gcp.workload_identity_provider_id",
+      "environments.prod.gcp.service_account_email",
+      "environments.prod.gcp.vertex_region",
+      "environments.prod.models.allowed",
+      "environments.prod.models.default_opus",
+      "environments.prod.models.default_sonnet",
+      "environments.prod.models.default_haiku",
+      "environments.prod.gateway.gateway_image_digest",
+      "environments.prod.gateway.refresher_image_digest",
+    ])
+    error_message = "The task definition must name each OIDC, Google, Vertex AI, model, and image digest setting that's null: ${join(", ", local.task_definition_missing)}."
+  }
+  assert {
+    condition = toset(local.task_role_missing) == toset([
+      "gcp.pool_project_number",
+      "gcp.workload_identity_pool_id",
+      "environments.prod.gcp.workload_identity_provider_id",
+    ])
+    error_message = "The task role must name each Google audience setting that's null."
+  }
+}
+
+# The network check (task 12) applies these resources before any GCP or IdP value is
+# known (tasks.md, "Decisions this plan makes", item 2).
+run "network_check_resources_plan_with_pending_values" {
+  command = plan
+
+  variables {
+    gcp      = run.pending_values.gcp
+    oidc     = run.pending_values.oidc
+    settings = run.pending_values.settings
+  }
+
+  plan_options {
+    target = [
+      aws_kms_key.this,
+      aws_cloudwatch_log_group.gateway,
+      aws_security_group.alb,
+      aws_security_group.service,
+      aws_security_group.database,
+      aws_iam_role.execution,
+      aws_ecs_cluster.this,
+    ]
+  }
+
+  assert {
+    condition     = aws_ecs_cluster.this.name == "claude-gateway-prod"
+    error_message = "The network check's plan must include the cluster claude-gateway-prod."
+  }
+}

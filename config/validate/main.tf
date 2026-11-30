@@ -85,6 +85,15 @@ locals {
   bad_task_counts = [for env, e in local.envs : env if !try(e.gateway.min_tasks >= 1 && e.gateway.min_tasks <= e.gateway.max_tasks, false)]
   bad_session_ttl = [for env, e in local.envs : env if !try(e.gateway.session_ttl_hours >= 1 && e.gateway.session_ttl_hours <= 24, false)]
 
+  # The database password's rotation count, the version of its write-only value.
+  bad_credential_generation = [
+    for env, e in local.envs : env
+    if !try(e.database.credential_generation >= 1 && floor(e.database.credential_generation) == e.database.credential_generation, false)
+  ]
+
+  # Requirement 8.12: whether Inspector's findings alert this environment's warning topic.
+  bad_inspector_findings = [for env, e in local.envs : env if !try(e.alerts.inspector_findings == true || e.alerts.inspector_findings == false, false)]
+
   digests = flatten([
     for env, e in local.envs : [
       { name = "${env} gateway", value = try(e.gateway.gateway_image_digest, null) },
@@ -211,8 +220,16 @@ output "result" {
     error_message = "environments.prod.database.multi_az must be true (Requirement 4.1)."
   }
   precondition {
+    condition     = length(local.bad_inspector_findings) == 0
+    error_message = "alerts.inspector_findings must be true or false in: ${join(", ", local.bad_inspector_findings)}."
+  }
+  precondition {
     condition     = length(local.bad_session_ttl) == 0
     error_message = "gateway.session_ttl_hours must be 1 to 24 in: ${join(", ", local.bad_session_ttl)}."
+  }
+  precondition {
+    condition     = length(local.bad_credential_generation) == 0
+    error_message = "database.credential_generation must be a whole number of at least 1 in: ${join(", ", local.bad_credential_generation)}."
   }
   precondition {
     condition     = length(local.bad_retention) == 0

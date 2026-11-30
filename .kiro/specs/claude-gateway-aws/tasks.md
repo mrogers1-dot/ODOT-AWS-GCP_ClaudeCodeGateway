@@ -199,13 +199,14 @@ The design leaves these open. Each is easy to change before the task that depend
 - [ ] 10. Gateway module (`infra/modules/gateway`) and environment roots
   - Each subtask adds a test file under `infra/modules/gateway/tests/` with a mock AWS provider and fixture inputs (one Production-like and one Development-like environment section, with Bedrock on and off). Write the test first and see it fail, write the module code, then refactor.
 
-- [ ] 10.1 Inputs, settings, and refusing `null` values
+- [x] 10.1 Inputs, settings, and refusing `null` values
   - **Red:** three tests:
     - With `oidc.client_id: null`, the plan fails on the task definition (`expect_failures`) with a message naming that setting.
     - With every GCP, IdP, model, and image digest value `null`, a plan limited to the network check's resources (`plan_options { target = [...] }` with the KMS key, log group, security groups, execution role, and ECS cluster) succeeds.
     - With valid inputs, the full plan succeeds.
   - **Green:** typed variables for the environment name, its settings section, the shared sections, and the network outputs. Their validation checks types and formats only, so a `null` passes through. Each resource that uses a setting refuses a `null` value with a `lifecycle` precondition that names the setting: the task definition for the OIDC, Vertex AI, model, and image digest values, and the task role for the Google audience. Add `database.credential_generation: 1` and `alerts.inspector_findings` (`true` for Production, `false` for Development) to the settings file, and teach `config/validate.ps1` to check them, with a case for each in `config/validate.tests.ps1`.
   - **Refactor:** keep all settings lookups in one `locals` block.
+  - Done in `variables.tf`, `settings.tf` (the `locals` block), and `tests/inputs.tftest.hcl`. The targeted plan needs the network check's resources to exist, so this subtask adds each of them, the task definition, and the task role with only a name and required arguments; later subtasks fill them in. A test helper module, `tests/pending`, returns the fixture with every pending value `null`. The precondition messages can't be read by `terraform test`, so the tests check the lists of setting paths the messages print.
   - _Requirements: 10.2, 10.6, 13.6_
 
 - [ ] 10.2 KMS key

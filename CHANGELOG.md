@@ -8,6 +8,14 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.1: the gateway module's inputs, `infra/modules/gateway`, not yet used by an environment root.
+  - `variables.tf` declares typed inputs: `environment` (`prod` or `dev`), the environment's settings section (`settings`), the shared `project`, `aws`, `netops`, `gcp`, and `oidc` sections, and the network stack's outputs (`network`). A wrong type or a missing key stops the plan. A `null` value passes.
+  - `settings.tf` holds every settings lookup in one `locals` block. It also lists, by settings path, the values each resource needs. The task definition refuses a `null` OIDC issuer or client ID, Google audience value, Vertex AI project, service account, or region, allowed or default model, or image digest. The task role refuses a `null` Google audience value. Each precondition's message names the settings still `null`.
+  - The network check's resources (the KMS key, log group, three security groups, execution role, and cluster), the task definition, and the task role exist with only their names and required arguments. Tasks 10.2–10.10 fill them in.
+  - `tests/inputs.tftest.hcl` (6 runs, mock AWS provider) uses `tests/fixture-settings.yaml`, a Production-like and a Development-like section with every value decided and the Bedrock fallback on and off. It checks that valid inputs plan in full, that an environment other than `prod` or `dev` is refused, that a `null` client ID stops the task definition and is named, that with every pending value `null` each one is named, and that a plan targeted at the network check's resources succeeds with them `null`. The helper module `tests/pending` returns the fixture with those values `null`.
+  - Each test failed first for its own reason. After Green, seven deliberate mistakes were each caught. Among them: a dropped digest or issuer, either precondition turned off, and the cluster or execution role made to depend on a resource that needs pending values.
+- `config/settings.yaml`: `database.credential_generation: 1` in both environments, and `alerts.inspector_findings`, `true` for Production and `false` for Development. `config/validate.ps1` rejects a `credential_generation` that's missing, below 1, or not a whole number, and an `inspector_findings` that isn't `true` or `false`. Four new cases are in `config/validate.tests.ps1`, and each failed before its check existed. The whole-number case was added after a planted mistake that allowed 1.5 wasn't caught.
+
 - Task 9: the promotion script, `images/promote.ps1`, not yet run against ECR. Given a repository and a digest, it:
   - refuses a repository other than the project's two, or a digest that isn't `sha256:` and 64 lowercase hex characters, before calling AWS;
   - refuses a digest that isn't in the repository;
@@ -23,6 +31,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Decided
 
+- The gateway module takes `project` for its name, not `project.tags`. The environment roots apply the tags through the provider's `default_tags`. The network stack's outputs reach the module as an input, which the root reads from remote state, so the module's `data.tf` doesn't read that state. The module also has a `settings.tf`, like the network stack's. The design's Terraform layout was updated.
 - `promote.ps1` doesn't tag a digest that already has a `prod-*` tag. It still checks the scan and findings, so running it again on a promoted digest is a safe way to confirm the digest can still be deployed. Task 9.1 and the design's release process now say so.
 
 ## 2026-11-27

@@ -84,6 +84,26 @@ Describe 'config/validate.ps1' {
       Message = 'Not valid bedrock settings: prod: enabled true, region eu-west-1'
     }
     @{
+      Name    = 'a credential_generation below 1'
+      Replace = @{ "      enhanced_monitoring_seconds: 0              # off`n      credential_generation: 1`n" = "      enhanced_monitoring_seconds: 0              # off`n      credential_generation: 0`n" }
+      Message = 'database.credential_generation must be a whole number of at least 1 in: dev.'
+    }
+    @{
+      Name    = 'a credential_generation that isn''t a whole number'
+      Replace = @{ "      enhanced_monitoring_seconds: 0              # off`n      credential_generation: 1`n" = "      enhanced_monitoring_seconds: 0              # off`n      credential_generation: 1.5`n" }
+      Message = 'database.credential_generation must be a whole number of at least 1 in: dev.'
+    }
+    @{
+      Name    = 'a missing credential_generation'
+      Replace = @{ "      credential_generation: 1`n    logs:`n      retention_days: 30`n    alerts:                              # each" = "    logs:`n      retention_days: 30`n    alerts:                              # each" }
+      Message = 'database.credential_generation must be a whole number of at least 1 in: prod.'
+    }
+    @{
+      Name    = 'an inspector_findings that isn''t true or false'
+      Replace = @{ '      inspector_findings: false          # Production' = '      inspector_findings: "no"           # Production' }
+      Message = 'alerts.inspector_findings must be true or false in: dev.'
+    }
+    @{
       Name    = 'a CostCenter tag'
       Replace = @{ "    ManagedBy: terraform`n" = "    ManagedBy: terraform`n    CostCenter: `"1234`"`n" }
       Message = 'Not valid project.tags keys: CostCenter,ManagedBy,Owner,Project.'

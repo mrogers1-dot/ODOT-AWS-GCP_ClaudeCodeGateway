@@ -95,6 +95,9 @@ environments:
       backup_retention_days: 14
       maintenance_window: "sun:07:00-sun:08:00"   # UTC
       enhanced_monitoring_seconds: 60
+      # Counts database password rotations. To rotate the password, add 1 and apply (runbook).
+      # Named to avoid "password", which the check below rejects as a secret-like key.
+      credential_generation: 1
     logs:
       retention_days: 30
     alerts:                              # each address confirms the subscription once
@@ -102,6 +105,9 @@ environments:
         - matthew.rogers@dot.ohio.gov
       warning_emails:
         - matthew.rogers@dot.ohio.gov
+      # Requirement 8.12: Inspector's Critical and High findings on the project's images go
+      # to this environment's warning topic. Only Production's, so each arrives once.
+      inspector_findings: true
     oidc:
       client_id: null                    # G8: the existing registration from the GCP build
     gcp:
@@ -143,6 +149,7 @@ environments:
       backup_retention_days: 7
       maintenance_window: "wed:07:00-wed:08:00"   # UTC, before Production's each week
       enhanced_monitoring_seconds: 0              # off
+      credential_generation: 1
     logs:
       retention_days: 30
     alerts:
@@ -150,6 +157,7 @@ environments:
         - matthew.rogers@dot.ohio.gov
       warning_emails:
         - matthew.rogers@dot.ohio.gov
+      inspector_findings: false          # Production's topic gets them
     oidc:
       client_id: null                    # G9: a new registration for Development
     gcp:
