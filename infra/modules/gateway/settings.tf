@@ -6,14 +6,19 @@ locals {
   # claude-gateway-prod or claude-gateway-dev: the name of nearly every resource.
   name = "${var.project.name}-${var.environment}"
   # Names that policies refer to before the resources exist: the key policy names the log
-  # groups, and RDS creates its log groups under its instance identifier.
-  log_group_name = "/ecs/${local.name}"
-  db_identifier  = local.name
+  # groups, RDS creates its log groups under its instance identifier, and the access log
+  # bucket's policy names the bucket. Bucket names are global, so it carries the account.
+  log_group_name  = "/ecs/${local.name}"
+  db_identifier   = local.name
+  alb_logs_bucket = "${local.name}-alb-logs-${local.account_id}"
   # Where this environment's settings are in config/settings.yaml, for error messages.
   env_path = "environments.${var.environment}"
 
   # The gateway's hostname (Requirement 13.2), which the certificate names.
   hostname = var.settings.hostname
+
+  # How long the environment keeps its logs: CloudWatch log groups and ALB access logs.
+  log_retention_days = var.settings.logs.retention_days
 
   account_id = var.aws.account_id
   region     = var.aws.region

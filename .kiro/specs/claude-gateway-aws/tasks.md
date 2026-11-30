@@ -228,7 +228,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Green:** `acm.tf`.
   - _Requirements: 2.1, 2.7, 13.2_
 
-- [ ] 10.5 Load balancer and access logs
+- [x] 10.5 Load balancer and access logs
   - **Red:** a test expects:
     - an `internal`, `ipv4` ALB in the load balancer subnets, idle timeout 3600 s, `drop_invalid_header_fields`, and deletion protection on;
     - one HTTPS 443 listener with `ELBSecurityPolicy-TLS13-1-2-2021-06` and the environment's one certificate, and no port 80 listener;
@@ -236,6 +236,7 @@ The design leaves these open. Each is easy to change before the task that depend
     - an access log bucket `claude-gateway-<env>-alb-logs-577881328002` with SSE-S3, public access blocked, a TLS-only policy that allows ELB log delivery, and expiry after `logs.retention_days`.
   - **Green:** `alb.tf` and `alb_logs.tf`.
   - **Refactor:** none expected.
+  - Done. `tests/alb.tftest.hcl` checks the values. `tests/alb.tests.ps1` (Pester) checks what a plan can't show: no listener but `https`, the listener's certificate taken from the validation resource so it waits for ACM, the load balancer waiting for the bucket policy, and an empty lifecycle filter so the expiry covers every object.
   - _Requirements: 1.1, 1.3, 2.2, 2.3, 2.4, 3.4, 3.5, 3.6, 3.7, 9.6, 8.7, 10.5_
 
 - [ ] 10.6 Database

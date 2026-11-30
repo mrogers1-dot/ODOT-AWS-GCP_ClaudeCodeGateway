@@ -378,7 +378,7 @@ No Route 53 hosted zone is created. The gateway doesn't need to resolve its own 
 | Idle timeout | 3600 s | Requirement 3.5, Anthropic example |
 | `drop_invalid_header_fields` | `true` | Rejects malformed headers |
 | Deletion protection | `true` | Requirement 10.5 |
-| Access logs | S3 bucket `claude-gateway-<env>-alb-logs-577881328002`: SSE-S3, public access blocked, TLS-only bucket policy, ELB log delivery allowed, expiry after the environment's `logs.retention_days` (30) | Requirement 9.6. Logs hold client IPs, paths, and status codes, not request bodies or auth headers |
+| Access logs | S3 bucket `claude-gateway-<env>-alb-logs-577881328002`: SSE-S3, public access blocked, ACLs off (`BucketOwnerEnforced`), TLS-only bucket policy, log delivery allowed to `logdelivery.elasticloadbalancing.amazonaws.com` under `AWSLogs/577881328002/` only, no prefix, expiry of every object after the environment's `logs.retention_days` (30) | Requirement 9.6. Logs hold client IPs, paths, and status codes, not request bodies or auth headers |
 | Cross-zone load balancing | On (ALB default) | Traffic spreads evenly across all healthy tasks, whichever AZ they're in |
 | Listener | HTTPS 443, `ELBSecurityPolicy-TLS13-1-2-2021-06`, default action forward | Requirement 2.2. No port 80 listener, so no redirects (Requirement 2.4) |
 | Target group | `ip` targets, HTTP 8080, health check `GET /readyz`, matcher `200`, interval 15 s, healthy 2, unhealthy 3 | Requirement 3.4 |
