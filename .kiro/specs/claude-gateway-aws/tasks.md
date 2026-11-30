@@ -28,7 +28,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
    The design says the spike runs "before its full stack" but not how.
 3. **Scripted checks.** Verification steps that are only commands (1, 3, 4, 5, 6, the Bedrock logging check, and the marker search) become scripts in a new `verify/` folder, so each is the Red and Green check for the task that needs it. The other steps stay manual and are written up in the runbook.
-4. **Settings the design implies but doesn't name.** `database.credential_generation` (the design's `db_password_version`) counts database password rotations. Its name avoids `password`, `secret`, and `token`, which `config/validate.ps1` rejects as secret-like. `alerts.inspector_findings` is `true` for Production and `false` for Development, because the environment roots may differ only in their settings (Requirement 10.2). The GCP build's managed settings go in `config/managed-settings.yaml`, the file "next to the settings file" the design mentions.
+4. **Settings the design implies but doesn't name.** `database.credential_generation` (the design first called it `db_password_version`) counts database password rotations. Its name avoids `password`, `secret`, and `token`, which `config/validate.ps1` rejects as secret-like. `alerts.inspector_findings` is `true` for Production and `false` for Development, because the environment roots may differ only in their settings (Requirement 10.2). The GCP build's managed settings go in `config/managed-settings.yaml`, the file "next to the settings file" the design mentions.
 
 ## Tasks
 
@@ -239,7 +239,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `tests/alb.tftest.hcl` checks the values. `tests/alb.tests.ps1` (Pester) checks what a plan can't show: no listener but `https`, the listener's certificate taken from the validation resource so it waits for ACM, the load balancer waiting for the bucket policy, and an empty lifecycle filter so the expiry covers every object.
   - _Requirements: 1.1, 1.3, 2.2, 2.3, 2.4, 3.4, 3.5, 3.6, 3.7, 9.6, 8.7, 10.5_
 
-- [ ] 10.6 Database
+- [x] 10.6 Database
   - **Red:** a test expects:
     - PostgreSQL major version 18 from the settings, with the class, Multi-AZ setting, storage (gp3, 20 GiB, autoscaling to 100 GiB), backup retention, and maintenance window from the settings, a 05:00–06:00 UTC backup window, and automatic minor upgrades;
     - the data subnets, not publicly accessible, the environment's KMS key, deletion protection, a final snapshot, and `copy_tags_to_snapshot`;
@@ -249,6 +249,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - A second test expects the plan to fail when `(gateway.max_tasks × 2) × 5` connections exceed the instance class's approximate connection limit, using a lookup table of limits in the module.
   - **Green:** `rds.tf`.
   - **Refactor:** none expected.
+  - Done. `rds.tf` also creates the two database log groups, before the instance so RDS doesn't create them without retention or key, and Enhanced Monitoring's role while the interval isn't 0. The ephemeral `random_password` it uses is the one task 10.7's database password secret shares. `tests/rds.tftest.hcl` checks the values. Write-only values are null in a plan, so `tests/rds.tests.ps1` (Pester) reads the code for where the password comes from, and for the log groups' order.
   - _Requirements: 4.1, 4.2, 4.3, 4.5, 4.6, 4.9, 4.10, 10.5_
 
 - [ ] 10.7 Secrets

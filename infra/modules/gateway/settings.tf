@@ -20,6 +20,13 @@ locals {
   # How long the environment keeps its logs: CloudWatch log groups and ALB access logs.
   log_retention_days = var.settings.logs.retention_days
 
+  # The database's class, availability, storage, backups, and maintenance (Requirement
+  # 13.6), and credential_generation, the password's rotation count.
+  database = var.settings.database
+
+  # The most gateway tasks autoscaling may run (Requirement 3.3).
+  max_tasks = var.settings.gateway.max_tasks
+
   account_id = var.aws.account_id
   region     = var.aws.region
 

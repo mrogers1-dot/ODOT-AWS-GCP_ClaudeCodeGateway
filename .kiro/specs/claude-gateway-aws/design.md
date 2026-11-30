@@ -566,8 +566,8 @@ The AWS token audience (`GCP_TOKEN_AUDIENCE`) defaults to `https://iam.googleapi
 | Parameter group | `rds.force_ssl = 1`, `log_min_duration_statement = 1000` (log queries slower than 1 s) |
 | Protection | `storage_encrypted` with the environment's KMS key, point-in-time recovery, backups 14 days (prod) or 7 days (dev), `deletion_protection = true`, final snapshot on delete, `copy_tags_to_snapshot` |
 | Maintenance | `auto_minor_version_upgrade = true`. Windows from the [D9](#d9-two-environments-in-one-account) table, so Development gets maintenance first each week. Backup window 05:00–06:00 UTC. Multi-AZ applies most maintenance to the standby first, then fails over |
-| Monitoring | Database Insights Standard mode (PostgreSQL has no instance-class restriction) in both. Enhanced Monitoring at 60 s in Production. `postgresql` and `upgrade` logs exported to CloudWatch Logs |
-| Credentials | Master user `gateway`, database `claude_gateway`. Password from an ephemeral `random_password`, sent with `password_wo`, and written to Secrets Manager with `secret_string_wo`, so it never enters Terraform state. Rotate by incrementing `db_password_version` (runbook) |
+| Monitoring | Database Insights Standard mode (PostgreSQL has no instance-class restriction) in both, with its free 7 days of Performance Insights, encrypted with the environment's key. Enhanced Monitoring at 60 s in Production, through role `claude-gateway-<env>-rds-monitoring` (trusted only by `monitoring.rds.amazonaws.com` in this account, with `AmazonRDSEnhancedMonitoringRole`), which exists only while the interval isn't 0. `postgresql` and `upgrade` logs exported to CloudWatch Logs groups `/aws/rds/instance/claude-gateway-<env>/postgresql` and `/upgrade`, which Terraform creates before the instance, with `logs.retention_days` and the environment's key |
+| Credentials | Master user `gateway`, database `claude_gateway`. Password from an ephemeral `random_password` (40 letters and digits, because `gateway.yaml` takes it from an environment variable), sent with `password_wo`, and written to Secrets Manager with `secret_string_wo`, so it never enters Terraform state. Rotate by incrementing `database.credential_generation` (runbook) |
 
 The gateway uses the master user, as in Anthropic's example. It needs DDL rights, and each instance holds only this one database. A separate non-master role would need a Postgres provider with network access to RDS, which the admin workstation doesn't have.
 
@@ -575,8 +575,10 @@ Connection budget, with the default pool of 5 per task:
 
 | Environment | Most tasks at once (maximum + deployment surge) | Connections needed | Available (approximate, from instance memory) |
 | - | - | - | - |
-| Production | 4 + 4 | 40 | about 200 (`db.t4g.small`) |
-| Development | 2 + 2 | 20 | about 80–110 (`db.t4g.micro`) |
+| Production | 4 + 4 | 40 | about 180 (`db.t4g.small`) |
+| Development | 2 + 2 | 20 | about 80 (`db.t4g.micro`) |
+
+The module checks this budget before it plans the database. PostgreSQL's default `max_connections` is `LEAST(DBInstanceClassMemory/9531392, 5000)`, where `DBInstanceClassMemory` is the class's memory less what RDS reserves ([Quotas and constraints for Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Limits.html#RDS_Limits.MaxConnections)). `rds.tf` holds conservative values for the classes this design names (`db.t4g.micro` 80, `db.t4g.small` 180, `db.t4g.medium` 400, `db.m7g.large` 800), and a plan fails when `(max_tasks × 2) × 5` exceeds the class's value, or the class isn't listed.
 
 ### Secrets
 

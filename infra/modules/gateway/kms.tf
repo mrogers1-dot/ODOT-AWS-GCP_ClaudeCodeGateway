@@ -49,6 +49,11 @@ resource "aws_kms_key" "this" {
   })
 }
 
+# The key for the resources that use it, or null for their AWS-managed key.
+locals {
+  kms_key_arn = local.use_customer_managed_key ? aws_kms_key.this[0].arn : null
+}
+
 resource "aws_kms_alias" "this" {
   count = local.use_customer_managed_key ? 1 : 0
 
