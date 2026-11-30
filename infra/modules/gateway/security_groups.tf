@@ -8,18 +8,24 @@ resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
   description = "${local.name} load balancer"
   vpc_id      = var.network.vpc_id
+
+  tags = { Name = "${local.name}-alb" }
 }
 
 resource "aws_security_group" "service" {
   name        = "${local.name}-svc"
   description = "${local.name} gateway tasks"
   vpc_id      = var.network.vpc_id
+
+  tags = { Name = "${local.name}-svc" }
 }
 
 resource "aws_security_group" "database" {
   name        = "${local.name}-db"
   description = "${local.name} database"
   vpc_id      = var.network.vpc_id
+
+  tags = { Name = "${local.name}-db" }
 }
 
 # Load balancer: HTTPS in from the state network only (Requirement 1.4), and out to the

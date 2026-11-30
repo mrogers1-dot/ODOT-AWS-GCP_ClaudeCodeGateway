@@ -54,6 +54,11 @@ run "groups" {
     condition     = alltrue([for g in [aws_security_group.alb, aws_security_group.service, aws_security_group.database] : g.vpc_id == "vpc-mock"])
     error_message = "Every group must be in the network stack's VPC."
   }
+  assert {
+    # Design, Tags: the console's list of groups shows the Name tag, not the group name.
+    condition     = alltrue([for g in [aws_security_group.alb, aws_security_group.service, aws_security_group.database] : try(g.tags.Name, null) == g.name])
+    error_message = "Each group's Name tag must be its name, such as claude-gateway-prod-alb."
+  }
 }
 
 run "load_balancer_rules" {

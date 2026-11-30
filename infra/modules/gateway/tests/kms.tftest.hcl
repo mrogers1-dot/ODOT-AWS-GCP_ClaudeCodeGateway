@@ -42,6 +42,10 @@ run "alias_and_rotation" {
     condition     = aws_kms_key.this[0].enable_key_rotation == true
     error_message = "The key must rotate automatically (design: D7)."
   }
+  assert {
+    condition     = try(aws_kms_key.this[0].tags.Name, null) == "claude-gateway-prod"
+    error_message = "The key's Name tag must be claude-gateway-prod (design: Tags)."
+  }
 }
 
 # Design, D7: a module variable switches an environment back to AWS-managed keys.

@@ -198,6 +198,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
 - [ ] 10. Gateway module (`infra/modules/gateway`) and environment roots
   - Each subtask adds a test file under `infra/modules/gateway/tests/` with a mock AWS provider and fixture inputs (one Production-like and one Development-like environment section, with Bedrock on and off). Write the test first and see it fail, write the module code, then refactor.
+  - Each resource that supports tags also gets a `Name` tag (design: Tags), and its subtask's test checks it. The shared tags come from the root's `default_tags` (task 10.13).
 
 - [x] 10.1 Inputs, settings, and refusing `null` values
   - **Red:** three tests:

@@ -8,6 +8,7 @@ resource "aws_kms_key" "this" {
 
   description         = "${local.name}: logs, database, secrets, and alert topics"
   enable_key_rotation = true
+  tags                = { Name = local.name }
 
   policy = jsonencode({
     Version = "2012-10-17"
