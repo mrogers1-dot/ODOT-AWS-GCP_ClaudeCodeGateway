@@ -94,8 +94,11 @@ resource "aws_ecs_service" "this" {
   # Requirement 8.6, in both environments.
   enable_execute_command = false
 
-  propagate_tags = "SERVICE"
-  tags           = { Name = local.name }
+  # Design, Tags: running tasks don't inherit the provider's default tags, so they get the
+  # service's, and ECS adds its own aws:ecs:clusterName and aws:ecs:serviceName.
+  propagate_tags          = "SERVICE"
+  enable_ecs_managed_tags = true
+  tags                    = { Name = local.name }
 
   lifecycle {
     ignore_changes = [desired_count]

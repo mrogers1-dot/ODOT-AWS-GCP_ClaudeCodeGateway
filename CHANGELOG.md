@@ -13,6 +13,10 @@ The project has no releases yet, so entries are grouped by date. Dates before No
   - Two target tracking policies, `claude-gateway-<env>-cpu` on average CPU at 60% and `claude-gateway-<env>-memory` on average memory at 70%. Each has a 300 s scale-in cooldown and a 60 s scale-out cooldown, with scale-in on.
   `tests/autoscaling.tftest.hcl` (3 runs) checks Production's and Development's targets and both policies. `tests/autoscaling.tests.ps1` (1 Pester check) reads the code for the target's references to the cluster and the service. Each test failed first. Fifteen deliberate mistakes were each caught, among them CPU at 70%, the memory metric for CPU, ALB request count, swapped cooldowns, scale-in off, the minimum from `max_tasks` or at 0, a fixed maximum, the running count instead of the desired count, step scaling, a third policy, and the cluster's name in place of the service's.
 
+### Fixed
+
+- Task 10.10's ECS service didn't set `enable_ecs_managed_tags = true`, which the design's Tags section requires alongside `propagate_tags = "SERVICE"`. It now does, so ECS also tags each running task with its cluster and service. In `tests/ecs.tftest.hcl`, the `service` run checks the setting in its own assertion, split from the ECS Exec check, and it failed before the setting was added. The rest of the design's ECS service and task section was compared with `ecs.tf`, and nothing else is missing.
+
 ## 2026-11-30
 
 ### Added

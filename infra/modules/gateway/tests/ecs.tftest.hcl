@@ -347,8 +347,14 @@ run "service" {
   }
   assert {
     # Requirement 8.6.
-    condition     = aws_ecs_service.this.enable_execute_command == false && aws_ecs_service.this.propagate_tags == "SERVICE"
-    error_message = "The service must have ECS Exec off and give its tags to its tasks."
+    condition     = aws_ecs_service.this.enable_execute_command == false
+    error_message = "The service must have ECS Exec off."
+  }
+  assert {
+    # Design: Tags. Running tasks don't inherit the provider's default tags, so the service
+    # gives them its own, and ECS adds its cluster and service tags.
+    condition     = aws_ecs_service.this.propagate_tags == "SERVICE" && aws_ecs_service.this.enable_ecs_managed_tags == true
+    error_message = "The service must give its tags to its tasks (propagate_tags = \"SERVICE\") and turn on ECS managed tags."
   }
 }
 
