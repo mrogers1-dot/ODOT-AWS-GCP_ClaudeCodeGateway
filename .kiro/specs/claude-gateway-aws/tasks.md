@@ -304,7 +304,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `aws_appautoscaling_target.this` scales the service's desired count, and `aws_appautoscaling_policy.this`, keyed `cpu` and `memory`, holds the two target tracking policies. `tests/autoscaling.tftest.hcl` checks the values. The cluster and the service have the same name, so a plan can't show which one the target's `resource_id` is built from. `tests/autoscaling.tests.ps1` (Pester) reads the code for references to both, which make the target wait for the service.
   - _Requirements: 3.3, 3.11_
 
-- [ ] 10.12 Alarms, notifications, and dashboard
+- [x] 10.12 Alarms, notifications, and dashboard
   - **Red:** a test expects:
     - the log group with `logs.retention_days` and the environment's key;
     - the critical and warning SNS topics with that key and one email subscription per address in `alerts`;
@@ -314,6 +314,11 @@ The design leaves these open. Each is easy to change before the task that depend
     - the `claude-gateway-<env>` dashboard.
   - **Green:** `monitoring.tf` and `dashboard.tf`.
   - **Refactor:** drive the alarms from one map of definitions.
+  - Done, in four parts. `local.alarms` in `monitoring.tf` holds every alarm's definition and drives `aws_cloudwatch_metric_alarm.this` and, for the definitions with a pattern, `aws_cloudwatch_log_metric_filter.this`. `local.event_rules` drives `aws_cloudwatch_event_rule.this` and its targets, and `aws_db_event_subscription.this` holds the two RDS subscriptions. `dashboard.tf` uses the alarms' dimension locals. Three things the design hadn't settled were decided on December 1, 2026, and the design now records them:
+    - SNS drops messages to a topic encrypted with a customer-managed key from any AWS service the key policy doesn't name, so `kms.tf` (task 10.2) now names RDS's `events.rds.amazonaws.com` too.
+    - Each topic has a policy that lets only this environment's alarms, rules, and database publish, because SNS's default lets no AWS service publish.
+    - The design's alarm table didn't say how its windows and missing data are read; "How the alarms read the table" under Observability now does. The token refresh filter covers the whole log group, because a metric filter can't be limited to a log stream.
+  - `tests/monitoring.tftest.hcl` checks the log group, topics, subscriptions, alarms, metric filters, and event notifications, and `tests/dashboard.tftest.hcl` the dashboard. Whether AWS accepts the topics' encryption and policies shows only in AWS. Task 15.3 confirms alarm notifications arrive; no task yet confirms an EventBridge rule's or an RDS event's notification does.
   - _Requirements: 9.1, 9.3, 9.4, 9.11, 2.6, 5.7, 8.12_
 
 - [ ] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)

@@ -8,6 +8,9 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.12, the dashboard, in the gateway module (`dashboard.tf`). This completes task 10.12.
+  - Dashboard `claude-gateway-<env>`: time series in us-east-2 of requests, 5xx responses (the load balancer's and the gateway's), healthy targets, running tasks, the tasks' CPU and memory, and the database's CPU, connections, and free storage. It watches the same load balancer, target group, service, and database as the alarms, through the dimensions `monitoring.tf` defines.
+  `tests/dashboard.tftest.hcl` (2 runs) reads each widget's metrics back from the dashboard's JSON, in Production and Development. Each failed first. Eleven deliberate mistakes were each caught, among them a widget or metric left out, requests averaged, no dimensions, another region, and the database or service fixed to Production's.
 - Task 10.12, event notifications, in the gateway module (`monitoring.tf`).
   - Two RDS event subscriptions for the instance `claude-gateway-<env>`: `claude-gateway-<env>-db-failure` sends `failure` events to the critical topic, and `claude-gateway-<env>-db-events` sends `failover`, `low storage`, `maintenance`, and `notification` events to the warning topic.
   - EventBridge rules, each with its topic as its only target: `claude-gateway-<env>-deployment-failed` for the service's `SERVICE_DEPLOYMENT_FAILED` events, to critical, and `claude-gateway-<env>-certificate` for the certificate's `ACM Certificate Available`, `Approaching Expiration`, and `Renewal Action Required` events, to warning. While `alerts.inspector_findings` is `true` (Production), `claude-gateway-<env>-inspector-findings` sends active Critical and High Inspector findings on repositories starting `claude-gateway` to warning.
