@@ -318,7 +318,7 @@ The design leaves these open. Each is easy to change before the task that depend
     - SNS drops messages to a topic encrypted with a customer-managed key from any AWS service the key policy doesn't name, so `kms.tf` (task 10.2) now names RDS's `events.rds.amazonaws.com` too.
     - Each topic has a policy that lets only this environment's alarms, rules, and database publish, because SNS's default lets no AWS service publish.
     - The design's alarm table didn't say how its windows and missing data are read; "How the alarms read the table" under Observability now does. The token refresh filter covers the whole log group, because a metric filter can't be limited to a log stream.
-  - `tests/monitoring.tftest.hcl` checks the log group, topics, subscriptions, alarms, metric filters, and event notifications, and `tests/dashboard.tftest.hcl` the dashboard. Whether AWS accepts the topics' encryption and policies shows only in AWS. Task 15.3 confirms alarm notifications arrive; no task yet confirms an EventBridge rule's or an RDS event's notification does.
+  - `tests/monitoring.tftest.hcl` checks the log group, topics, subscriptions, alarms, metric filters, and event notifications, and `tests/dashboard.tftest.hcl` the dashboard. Whether AWS accepts the topics' encryption and policies shows only in AWS. Task 15.3 confirms alarm notifications arrive, task 15.2 an EventBridge rule's and Development's RDS events, and task 19.2 Production's RDS events.
   - _Requirements: 9.1, 9.3, 9.4, 9.11, 2.6, 5.7, 8.12_
 
 - [x] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)
@@ -363,9 +363,11 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Green:** a tester runs `/login`, gets a model response, and runs the model checks from step 7: the first request in a new session and the session title succeed, `/model` lists only `models.allowed`, each default model answers, `claude-haiku-4-5` returns `400`, and `GET /managed/settings` carries the catch-all keys. The tester sends a prompt with a new random marker, and `find-marker.ps1` finds nothing.
   - _Requirements: 6.4, 11.4, 11.9, 9.7, 9.10_
 
-- [ ] 15.2 Long stream, access control, and rollback
+- [ ] 15.2 Long stream, access control, rollback, and notifications
   - A prompt with more than 60 s between output tokens completes (step 8). A request from outside the state prefix list is refused (step 9; task 19.1 adds the cross-environment database check once Production exists). A deliberately bad configuration rolls back on its own, and the good revision is redeployed (step 10).
-  - _Requirements: 3.6, 11.5, 1.4, 3.10_
+  - The rollback also sends the critical topic's failed-deployment email. That shows an EventBridge rule can publish to the encrypted topic, which the plan tests can't; the certificate and Inspector rules publish the same way.
+  - Then show that RDS can publish too: stop the Development database (`aws rds stop-db-instance`), wait until it's stopped, and start it again. The warning topic's emails for RDS-EVENT-0087 ("DB instance stopped") and RDS-EVENT-0088 ("DB instance started") arrive. A reboot doesn't show it, because a reboot's events are in the `availability` category, which isn't subscribed. Tasks can't reach the database while it's stopped, so do this right after the rollback test, while Development is already disrupted. A stop longer than the gateway's 300-second readiness grace also fires the "No healthy targets" alarm, which is expected.
+  - _Requirements: 3.6, 11.5, 1.4, 3.10, 9.4_
 
 - [ ] 15.3 Bedrock fallback and token failure
   - **Red:** the "Bedrock fallback used" alarm still has its placeholder pattern, so it can't fire.
@@ -413,7 +415,8 @@ The design leaves these open. Each is easy to change before the task that depend
 
 - [ ] 19.2 Resilience tests
   - Stop one task while a developer streams on the other, force an RDS failover while a signed-in developer sends requests, and scale from 2 to 4 tasks and back (step 11). Record the results in the runbook.
-  - _Requirements: 11.7_
+  - The forced failover also sends Production's warning topic its RDS `failover` emails. Confirm they arrive, which shows Production's database can publish to its encrypted topic, as task 15.2 showed for Development's.
+  - _Requirements: 11.7, 9.4_
 
 - [ ] 19.3 Restore drill
   - Time both database replacements against the 1-hour target (step 12): Production's latest backup restored to a separate instance inside Production's boundary and booted with a one-off Production task off the load balancer, and Development's database replaced with a new empty one through `terraform apply -replace`. Record the times and exact steps in the runbook.
