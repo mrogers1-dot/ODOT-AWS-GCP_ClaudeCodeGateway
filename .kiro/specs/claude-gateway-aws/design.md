@@ -757,8 +757,8 @@ infra/
       iam.tf  ecs.tf  autoscaling.tf  monitoring.tf  dashboard.tf
       templates/gateway.yaml.tftpl  templates/gcp-credentials.json.tftpl
   envs/
-    dev/   backend.tf  providers.tf  main.tf   # state key claude-gateway/dev.tfstate; main.tf reads the network remote state
-    prod/  backend.tf  providers.tf  main.tf   # state key claude-gateway/prod.tfstate
+    dev/   backend.tf  providers.tf  main.tf  outputs.tf   # state key claude-gateway/dev.tfstate; main.tf reads the network remote state
+    prod/  backend.tf  providers.tf  main.tf  outputs.tf   # state key claude-gateway/prod.tfstate; outputs.tf passes on the module's outputs
 config/
   settings.yaml     # every non-secret setting, for all stacks and both environments
   validate.ps1      # checks settings.yaml and lists values still pending

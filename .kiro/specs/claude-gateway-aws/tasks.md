@@ -196,7 +196,7 @@ The design leaves these open. Each is easy to change before the task that depend
 
 ### Phase 3: Environment module (Parallel; needs no AWS access)
 
-- [ ] 10. Gateway module (`infra/modules/gateway`) and environment roots
+- [x] 10. Gateway module (`infra/modules/gateway`) and environment roots
   - Each subtask adds a test file under `infra/modules/gateway/tests/` with a mock AWS provider and fixture inputs (one Production-like and one Development-like environment section, with Bedrock on and off). Write the test first and see it fail, write the module code, then refactor.
   - Each resource that supports tags also gets a `Name` tag (design: Tags), and its subtask's test checks it. The shared tags come from the root's `default_tags` (task 10.13).
 
@@ -321,10 +321,11 @@ The design leaves these open. Each is easy to change before the task that depend
   - `tests/monitoring.tftest.hcl` checks the log group, topics, subscriptions, alarms, metric filters, and event notifications, and `tests/dashboard.tftest.hcl` the dashboard. Whether AWS accepts the topics' encryption and policies shows only in AWS. Task 15.3 confirms alarm notifications arrive; no task yet confirms an EventBridge rule's or an RDS event's notification does.
   - _Requirements: 9.1, 9.3, 9.4, 9.11, 2.6, 5.7, 8.12_
 
-- [ ] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)
+- [x] 10.13 Environment roots (`infra/envs/dev`, `infra/envs/prod`)
   - **Red:** `infra/envs/roots.tests.ps1` (Pester) compares the two roots and fails if they differ in anything but the environment name and the state key. A `terraform test` in each root, with the network remote state overridden, expects default tags `project.tags` plus `Environment` and `TerraformStack = envs/<env>`, and expects the module to receive only that environment's section.
   - **Green:** `backend.tf` (keys `claude-gateway/dev.tfstate` and `claude-gateway/prod.tfstate`), `providers.tf`, and `main.tf`, which decodes the settings once and calls the module by relative path. It passes `config/managed-settings.yaml`, decoded, as `managed_settings`, or `null` while the file doesn't exist (task 11).
   - **Refactor:** none expected.
+  - Done. The module now has the outputs the design lists, `alb_dns_name`, `task_role_arn`, and `oidc_secret_arn` as well as `acm_validation_records`, which no other task added and tasks 13, 14, and 17 need; each root's `outputs.tf` passes them on. `tests/root.tftest.hcl` is the same file in both roots: it takes the environment from the folder's name, so a root that names the other environment fails. It replaces the gateway module with fixed outputs (`override_module`) as well as the network state, because `config/settings.yaml` still has values that stop the module's plan. The comparison in `roots.tests.ps1` covers every file in each root, its tests and provider lock file included. Its per-root checks cover what a plan can't show: the backend, the provider block, every module input, the settings decoded once, the managed settings' `fileexists` guard, and the network state's key matching the network stack's backend.
   - _Requirements: 10.2, 13.1, 8.9_
 
 - [ ] 11. Managed settings from the GCP build **(Blocked by G4 and G8)**
