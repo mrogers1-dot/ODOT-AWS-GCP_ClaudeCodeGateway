@@ -75,7 +75,7 @@ run "key_policy" {
 
   assert {
     condition     = length(jsondecode(aws_kms_key.this[0].policy).Statement) == 3
-    error_message = "The key policy must have exactly three statements: the account root, CloudWatch Logs, and CloudWatch alarms with EventBridge."
+    error_message = "The key policy must have exactly three statements: the account root, CloudWatch Logs, and the services that publish to the alert topics."
   }
   assert {
     condition     = alltrue([for s in jsondecode(aws_kms_key.this[0].policy).Statement : s.Effect == "Allow" && s.Resource == "*"])
@@ -103,11 +103,13 @@ run "key_policy" {
     error_message = "CloudWatch Logs in us-east-2 may use the key only for this environment's log groups, /ecs/claude-gateway-dev and /aws/rds/instance/claude-gateway-dev/*, through the encryption context."
   }
   assert {
+    # The SNS docs' service principals for encrypted topics: CloudWatch alarms, EventBridge
+    # rules, and RDS event subscriptions. Without its own, RDS's notifications are dropped.
     condition = length([
       for s in jsondecode(aws_kms_key.this[0].policy).Statement : s
-      if toset(try(s.Principal.Service, [])) == toset(["cloudwatch.amazonaws.com", "events.amazonaws.com"]) &&
+      if toset(try(s.Principal.Service, [])) == toset(["cloudwatch.amazonaws.com", "events.amazonaws.com", "events.rds.amazonaws.com"]) &&
       toset(s.Action) == toset(["kms:GenerateDataKey*", "kms:Decrypt"]) && try(s.Condition, null) == null
     ]) == 1
-    error_message = "CloudWatch alarms and EventBridge must have kms:GenerateDataKey* and kms:Decrypt, so they can publish to the encrypted alert topics."
+    error_message = "CloudWatch alarms, EventBridge, and RDS events must have kms:GenerateDataKey* and kms:Decrypt, so they can publish to the encrypted alert topics."
   }
 }

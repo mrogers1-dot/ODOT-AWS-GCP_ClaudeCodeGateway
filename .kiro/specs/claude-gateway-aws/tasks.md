@@ -214,6 +214,7 @@ The design leaves these open. Each is easy to change before the task that depend
   - **Red:** a test expects `alias/claude-gateway-<env>`, automatic rotation, and a key policy with the account root as administrator, CloudWatch Logs limited by encryption context to the environment's log groups, and `cloudwatch.amazonaws.com` and `events.amazonaws.com` allowed `kms:GenerateDataKey*` and `kms:Decrypt`. With `use_customer_managed_key: false`, no key is created.
   - **Green:** `kms.tf`.
   - **Refactor:** name the log groups the policy refers to in `settings.tf`, so the policy and the resources use the same names. The policy is written with `jsonencode()`, as in the bootstrap and network stacks, not `aws_iam_policy_document`: the mock provider returns a random string for that data source's JSON, so no test could read the policy.
+  - `events.rds.amazonaws.com` was added to the publishing statement later, for task 10.12's RDS event notifications, which SNS would otherwise drop.
   - _Requirements: 8.7, 8.4, 13.7_
 
 - [x] 10.3 Security groups

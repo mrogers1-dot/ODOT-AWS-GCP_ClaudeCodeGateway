@@ -38,10 +38,13 @@ resource "aws_kms_key" "this" {
         }
       },
       {
-        # Alarms and EventBridge rules publish to the encrypted alert topics.
+        # Alarms, EventBridge rules, and RDS event subscriptions publish to the encrypted
+        # alert topics. Each service needs its own principal here, or SNS drops its
+        # messages (SNS docs: "Enable compatibility between event sources from AWS
+        # services and encrypted topics").
         Sid       = "AlarmsAndEventsPublishToTopics"
         Effect    = "Allow"
-        Principal = { Service = ["cloudwatch.amazonaws.com", "events.amazonaws.com"] }
+        Principal = { Service = ["cloudwatch.amazonaws.com", "events.amazonaws.com", "events.rds.amazonaws.com"] }
         Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
         Resource  = "*"
       },

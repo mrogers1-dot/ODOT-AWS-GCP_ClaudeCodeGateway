@@ -15,6 +15,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Fixed
 
+- Task 10.2's key policy let CloudWatch alarms and EventBridge publish to the encrypted alert topics, but not RDS, so task 10.12's RDS event notifications would have been dropped. SNS needs each AWS service that publishes to a topic encrypted with a customer-managed key to have `kms:GenerateDataKey*` and `kms:Decrypt` under its own principal, and RDS's is `events.rds.amazonaws.com`. The key policy's publishing statement now names it too, and the design's key policy description says so. The `key_policy` run in `tests/kms.tftest.hcl` checks the three principals, and it failed before RDS was added.
 - Task 10.10's ECS service didn't set `enable_ecs_managed_tags = true`, which the design's Tags section requires alongside `propagate_tags = "SERVICE"`. It now does, so ECS also tags each running task with its cluster and service. In `tests/ecs.tftest.hcl`, the `service` run checks the setting in its own assertion, split from the ECS Exec check, and it failed before the setting was added. The rest of the design's ECS service and task section was compared with `ecs.tf`, and nothing else is missing.
 
 ## 2026-11-30
