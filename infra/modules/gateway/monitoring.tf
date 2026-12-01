@@ -346,3 +346,92 @@ resource "aws_cloudwatch_metric_alarm" "this" {
 
   tags = { Name = "${local.name}-${each.key}" }
 }
+
+# Event notifications (Requirement 9.4, design: Observability). RDS publishes its own
+# events; the rest come through EventBridge rules on the default bus. The topic policies
+# admit rules by the environment's name prefix and the database by its identifier.
+
+# The database's events. A failure is critical; failover, low storage, maintenance, and
+# notification events are warnings.
+resource "aws_db_event_subscription" "this" {
+  for_each = {
+    db-failure = { topic = "critical", categories = ["failure"] }
+    db-events  = { topic = "warning", categories = ["failover", "low storage", "maintenance", "notification"] }
+  }
+
+  name             = "${local.name}-${each.key}"
+  sns_topic        = aws_sns_topic.this[each.value.topic].arn
+  source_type      = "db-instance"
+  source_ids       = [aws_db_instance.this.identifier]
+  event_categories = each.value.categories
+  enabled          = true
+
+  tags = { Name = "${local.name}-${each.key}" }
+}
+
+locals {
+  event_rules = merge(
+    {
+      # A deployment the circuit breaker rolled back (Requirement 3.10).
+      deployment-failed = {
+        description = "${local.name}: an ECS deployment failed and was rolled back."
+        topic       = "critical"
+        pattern = {
+          source        = ["aws.ecs"]
+          "detail-type" = ["ECS Deployment State Change"]
+          resources     = [aws_ecs_service.this.arn]
+          detail        = { eventName = ["SERVICE_DEPLOYMENT_FAILED"] }
+        }
+      }
+      # Design, Certificate (Requirement 2.6): ACM renewed the certificate, so every
+      # developer sees the trust prompt again and the fingerprint is republished, or a
+      # renewal needs help before the certificate expires.
+      certificate = {
+        description = "${local.name}: the certificate was renewed, is approaching expiry, or needs action to renew."
+        topic       = "warning"
+        pattern = {
+          source        = ["aws.acm"]
+          "detail-type" = ["ACM Certificate Available", "ACM Certificate Approaching Expiration", "ACM Certificate Renewal Action Required"]
+          resources     = [aws_acm_certificate.this.arn]
+        }
+      }
+    },
+    # Requirement 8.12, only where alerts.inspector_findings is true (Production): active
+    # Critical and High findings on images in either repository. Written as a filtered
+    # for expression, because a conditional can't choose between objects of different
+    # shapes.
+    { for k, r in {
+      inspector-findings = {
+        description = "Inspector reported an active Critical or High finding on a claude-gateway image."
+        topic       = "warning"
+        pattern = {
+          source        = ["aws.inspector2"]
+          "detail-type" = ["Inspector2 Finding"]
+          detail = {
+            severity  = ["CRITICAL", "HIGH"]
+            status    = ["ACTIVE"]
+            resources = { details = { awsEcrContainerImage = { repositoryName = [{ prefix = var.project.name }] } } }
+          }
+        }
+      }
+    } : k => r if local.inspector_findings },
+  )
+}
+
+resource "aws_cloudwatch_event_rule" "this" {
+  for_each = local.event_rules
+
+  name          = "${local.name}-${each.key}"
+  description   = each.value.description
+  event_pattern = jsonencode(each.value.pattern)
+  state         = "ENABLED"
+
+  tags = { Name = "${local.name}-${each.key}" }
+}
+
+resource "aws_cloudwatch_event_target" "this" {
+  for_each = local.event_rules
+
+  rule = aws_cloudwatch_event_rule.this[each.key].name
+  arn  = aws_sns_topic.this[each.value.topic].arn
+}

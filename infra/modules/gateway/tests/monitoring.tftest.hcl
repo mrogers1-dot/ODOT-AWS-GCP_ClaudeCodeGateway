@@ -40,6 +40,17 @@ override_resource {
     arn_suffix = "targetgroup/claude-gateway-prod-gateway/def456"
   }
 }
+# The resources the event rules match.
+override_resource {
+  target          = aws_ecs_service.this
+  override_during = plan
+  values          = { arn = "arn:aws:ecs:us-east-2:577881328002:service/claude-gateway-prod/claude-gateway-prod" }
+}
+override_resource {
+  target          = aws_acm_certificate.this
+  override_during = plan
+  values          = { arn = "arn:aws:acm:us-east-2:577881328002:certificate/cert-mock" }
+}
 
 variables {
   environment      = "prod"
@@ -432,5 +443,119 @@ run "log_metric_filters" {
       }
     }
     error_message = "Each log-based alarm must have a metric filter on /ecs/claude-gateway-prod with the design's pattern, counting 1 per match into its alarm's metric."
+  }
+}
+
+# Requirement 9.4: RDS events for the environment's instance. A failure is critical; the
+# rest, including failover and low storage, are warnings.
+run "rds_event_subscriptions" {
+  command = plan
+
+  assert {
+    condition = { for k, s in aws_db_event_subscription.this : k => {
+      name       = s.name
+      topic      = s.sns_topic
+      source     = "${s.source_type} ${join(",", sort(s.source_ids))}"
+      categories = toset(s.event_categories)
+      enabled    = s.enabled
+      tag        = s.tags.Name
+      } } == {
+      db-failure = {
+        name       = "claude-gateway-prod-db-failure"
+        topic      = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-critical"
+        source     = "db-instance claude-gateway-prod"
+        categories = toset(["failure"])
+        enabled    = true
+        tag        = "claude-gateway-prod-db-failure"
+      }
+      db-events = {
+        name       = "claude-gateway-prod-db-events"
+        topic      = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        source     = "db-instance claude-gateway-prod"
+        categories = toset(["failover", "low storage", "maintenance", "notification"])
+        enabled    = true
+        tag        = "claude-gateway-prod-db-events"
+      }
+    }
+    error_message = "The database's failure events must go to the critical topic, and its failover, low storage, maintenance, and notification events to the warning topic."
+  }
+}
+
+# Requirements 9.4, 2.6, and 8.12: the EventBridge rules, each with its topic as the only
+# target. Patterns are compared decoded, so formatting doesn't matter.
+run "event_rules" {
+  command = plan
+
+  assert {
+    condition = { for k, r in aws_cloudwatch_event_rule.this : k => {
+      name    = r.name
+      pattern = jsondecode(r.event_pattern)
+      state   = r.state
+      tag     = r.tags.Name
+      } } == {
+      # A deployment the circuit breaker rolled back.
+      deployment-failed = {
+        name = "claude-gateway-prod-deployment-failed"
+        pattern = {
+          source        = ["aws.ecs"]
+          "detail-type" = ["ECS Deployment State Change"]
+          resources     = ["arn:aws:ecs:us-east-2:577881328002:service/claude-gateway-prod/claude-gateway-prod"]
+          detail        = { eventName = ["SERVICE_DEPLOYMENT_FAILED"] }
+        }
+        state = "ENABLED"
+        tag   = "claude-gateway-prod-deployment-failed"
+      }
+      # Design, Certificate: a renewal means every developer sees the trust prompt again.
+      certificate = {
+        name = "claude-gateway-prod-certificate"
+        pattern = {
+          source        = ["aws.acm"]
+          "detail-type" = ["ACM Certificate Available", "ACM Certificate Approaching Expiration", "ACM Certificate Renewal Action Required"]
+          resources     = ["arn:aws:acm:us-east-2:577881328002:certificate/cert-mock"]
+        }
+        state = "ENABLED"
+        tag   = "claude-gateway-prod-certificate"
+      }
+      # Design, Container images: active Critical and High findings on either repository.
+      inspector-findings = {
+        name = "claude-gateway-prod-inspector-findings"
+        pattern = {
+          source        = ["aws.inspector2"]
+          "detail-type" = ["Inspector2 Finding"]
+          detail = {
+            severity  = ["CRITICAL", "HIGH"]
+            status    = ["ACTIVE"]
+            resources = { details = { awsEcrContainerImage = { repositoryName = [{ prefix = "claude-gateway" }] } } }
+          }
+        }
+        state = "ENABLED"
+        tag   = "claude-gateway-prod-inspector-findings"
+      }
+    }
+    error_message = "The event rules must match failed deployments of claude-gateway-prod, its certificate's renewal and expiry events, and active Critical and High Inspector findings on claude-gateway* repositories."
+  }
+  assert {
+    condition = { for k, t in aws_cloudwatch_event_target.this : k => "${t.rule} -> ${t.arn}" } == {
+      deployment-failed  = "claude-gateway-prod-deployment-failed -> arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-critical"
+      certificate        = "claude-gateway-prod-certificate -> arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+      inspector-findings = "claude-gateway-prod-inspector-findings -> arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+    }
+    error_message = "Failed deployments must go to the critical topic, and certificate events and Inspector findings to the warning topic, one target each."
+  }
+}
+
+# Requirement 8.12, design: only where alerts.inspector_findings is true (Production).
+run "no_inspector_rule_when_its_setting_is_off" {
+  command = plan
+
+  variables {
+    settings = merge(yamldecode(file("tests/fixture-settings.yaml")).environments.prod, {
+      alerts = merge(yamldecode(file("tests/fixture-settings.yaml")).environments.prod.alerts, { inspector_findings = false })
+    })
+  }
+
+  assert {
+    condition     = toset(keys(aws_cloudwatch_event_rule.this)) == toset(["deployment-failed", "certificate"]) && toset(keys(aws_cloudwatch_event_target.this)) == toset(["deployment-failed", "certificate"])
+    error_message = "With alerts.inspector_findings false, there must be no Inspector findings rule or target."
   }
 }
