@@ -688,6 +688,7 @@ Google sees requests from the shared services VPC's public IPs, which verificati
 - SNS topics, encrypted with the environment's KMS key, with email subscriptions:
   - `claude-gateway-<env>-critical` (`alerts.critical_emails` in [`config/settings.yaml`](#settings-file)): service-down conditions.
   - `claude-gateway-<env>-warning` (`alerts.warning_emails`): degraded conditions and notices.
+  - Each topic's access policy replaces SNS's default, which lets no AWS service publish. The account's IAM policies manage the topic, and only three services may publish to it, each only from this environment, in this account: CloudWatch alarms named `claude-gateway-<env>-*`, EventBridge rules named `claude-gateway-<env>-*`, and the database `claude-gateway-<env>` ([EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html#eb-sns-permissions) and [RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Events.GrantingPermissions.html) docs). Every alarm and rule in the environment stack is named with that prefix.
   - Today every list in both environments is one address, `matthew.rogers@dot.ohio.gov` (decided November 23, 2026). AWS emails each new address a confirmation link, and alerts reach it only after the link is clicked. Changing recipients means editing the settings file and applying each environment.
 - Alarms (both environments; thresholds that depend on task counts use the environment's values):
 

@@ -8,6 +8,11 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.12, logs and alert topics, in the gateway module (`monitoring.tf`). The rest of task 10.12 follows.
+  - The log group `/ecs/claude-gateway-<env>` now keeps logs for `logs.retention_days` (30), is encrypted with the environment's key, and has a `Name` tag.
+  - Topics `claude-gateway-<env>-critical` and `claude-gateway-<env>-warning`, encrypted with the environment's key (none with `use_customer_managed_key: false`), with a `Name` tag. Each address in `alerts.critical_emails` and `alerts.warning_emails` gets an email subscription to its topic.
+  - Each topic's policy lets the account's IAM policies manage it with the default policy's actions. Only `sns:Publish` is allowed from AWS services, and only from this environment's sources in this account: CloudWatch alarms named `claude-gateway-<env>-*`, EventBridge rules named `claude-gateway-<env>-*`, and the database `claude-gateway-<env>`. SNS's default policy lets no AWS service publish, so without it EventBridge's notifications would be dropped. The design's Observability section now describes the policy.
+  `tests/monitoring.tftest.hcl` (6 runs) checks the log group, its retention following the settings, the topics, the subscriptions, AWS-managed keys, and each policy statement. Each test failed first. Nineteen deliberate mistakes were each caught, among them a fixed retention, an unencrypted log group or topic, a third topic, any alarm, rule, or database allowed to publish, no source account condition, `sns:*` for the account, statements on every topic, services allowed to subscribe, `email-json` subscriptions, warning addresses left out, and every address on the critical topic.
 - Task 10.11: the ECS service's autoscaling in the gateway module (`autoscaling.tf`).
   - A scalable target for the desired count of service `claude-gateway-<env>`, between `gateway.min_tasks` and `gateway.max_tasks` (Production 2–4, Development 1–2), with a `Name` tag. It refers to the cluster and the service, so it's registered after the service exists.
   - Two target tracking policies, `claude-gateway-<env>-cpu` on average CPU at 60% and `claude-gateway-<env>-memory` on average memory at 70%. Each has a 300 s scale-in cooldown and a 60 s scale-out cooldown, with scale-in on.

@@ -53,6 +53,14 @@ locals {
   # How long the environment keeps its logs: CloudWatch log groups and ALB access logs.
   log_retention_days = var.settings.logs.retention_days
 
+  # Who each alert topic emails (Requirement 9.4), and whether Inspector's Critical and
+  # High findings alert the warning topic (Requirement 8.12).
+  alert_emails = {
+    critical = var.settings.alerts.critical_emails
+    warning  = var.settings.alerts.warning_emails
+  }
+  inspector_findings = var.settings.alerts.inspector_findings
+
   # The database's class, availability, storage, backups, and maintenance (Requirement
   # 13.6), and credential_generation, the password's rotation count.
   database = var.settings.database
