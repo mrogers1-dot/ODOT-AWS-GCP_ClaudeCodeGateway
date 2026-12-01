@@ -38,9 +38,10 @@ BeforeAll {
     if ($i -ge 0) { $a[$i + 1] }
   }
 
-  # A flow log record on a Transit Gateway interface.
-  function New-FlowRecord([string] $Source, [string] $Destination, [int] $SourcePort, [int] $DestinationPort) {
-    "2 577881328002 eni-tgw1 $Source $Destination $SourcePort $DestinationPort 6 3 180 1764603000 1764603060 ACCEPT OK"
+  # A flow log record on network interface $Eni. A task's own interface logs the real
+  # addresses; a Transit Gateway interface logs its own address for the far end.
+  function New-FlowRecord([string] $Eni, [string] $Source, [string] $Destination, [int] $SourcePort, [int] $DestinationPort) {
+    "2 577881328002 $Eni $Source $Destination $SourcePort $DestinationPort 6 3 180 1764603000 1764603060 ACCEPT OK"
   }
 
   # What a task that ran every check logs.
@@ -108,7 +109,7 @@ Describe 'verify/network-check.ps1' {
         $stopped = $s.TaskMode -eq 'pull-fails' -or $s.Stopped[$id]
         [pscustomobject] @{
           taskArn       = "arn:aws:ecs:us-east-2:577881328002:task/claude-gateway-dev/$id"
-          lastStatus    = if ($stopped) { 'STOPPED' } else { 'RUNNING' }
+          lastStatus    = if ($stopped) { 'STOPPED' } elseif ($s.TaskMode -eq 'pending') { 'PENDING' } else { 'RUNNING' }
           stoppedReason = if ($s.TaskMode -eq 'pull-fails') { 'Task failed to start' } elseif ($stopped) { 'Task stopped by user' }
           containers    = @([pscustomobject] @{
               name     = 'network-check'
@@ -213,12 +214,12 @@ Describe 'verify/network-check.ps1' {
       $global:NcStub.TaskMode = 'pull-fails'
       $global:NcStub.LeftoverGroup = $true
       # The image pull left the VPC, and nothing came back.
-      $global:NcStub.FlowRecords = @(New-FlowRecord '127.0.0.2' '3.12.1.1' 40000 443)
+      $global:NcStub.FlowRecords = @(New-FlowRecord 'eni-task-az1' '127.0.0.2' '3.12.1.1' 40000 443)
       $r = Invoke-Check
       $r.ExitCode | Should -Be 1 -Because $r.Output
       $r.Output | Should -Match 'FAIL .*az1 task started.*N3 items 2 and 3'
       $r.Output | Should -Match 'i/o timeout'
-      $r.Output | Should -Match 'FAIL .*alb-az1 subnet: in from the workstation'
+      $r.Output | Should -Match 'FAIL .*alb-az1 subnet: in from the state network'
       # Its pull attempts still show which way traffic got through; no inbound test ran.
       $r.Output | Should -Match 'PASS .*Flow logs: az1 task: out to the internet'
       $r.Output | Should -Match 'FAIL .*Flow logs: az1 task: replies from the internet'
@@ -229,6 +230,17 @@ Describe 'verify/network-check.ps1' {
       Get-AwsCall 'ecs deregister-task-definition' | Should -HaveCount 1
       Get-AwsCall 'ecs delete-task-definitions' | Should -HaveCount 1
       Get-AwsCall 'logs filter-log-events' | Should -Not -BeNullOrEmpty
+    }
+  }
+
+  Context 'when the tasks are still starting at the limit' {
+    It 'says the image pull isn''t getting through, names N3 items 2 and 3, and stops them' {
+      $global:NcStub.TaskMode = 'pending'
+      $r = Invoke-Check @{ TaskStartMinutes = 0 }
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match 'FAIL .*az1 task started: still PENDING after 0 minutes.*image.*N3 items 2 and 3'
+      $r.Output | Should -Match 'FAIL .*az2 task started: still PENDING after 0 minutes'
+      Get-AwsCall 'ecs stop-task' | Should -HaveCount 2
     }
   }
 
@@ -259,13 +271,16 @@ Describe 'verify/network-check.ps1' {
       )
       $ws = $workstation
       $global:NcStub.FlowRecords = @(
-        foreach ($ip in $global:NcStub.Ips.Values) {
-          New-FlowRecord $ws $ip 51000 443
-          New-FlowRecord $ip '142.250.1.1' 40000 443
-          New-FlowRecord '142.250.1.1' $ip 443 40000
+        foreach ($az in 'az1', 'az2') {
+          $ip = $global:NcStub.Ips[$az]
+          New-FlowRecord "eni-task-$az" $ws $ip 51000 443
+          New-FlowRecord "eni-task-$az" $ip '142.250.1.1' 40000 443
+          New-FlowRecord "eni-task-$az" '142.250.1.1' $ip 443 40000
+          # The same traffic on the Transit Gateway interface, with its own address.
+          New-FlowRecord 'eni-tgw1' $ip '10.231.230.237' 40000 443
         }
-        New-FlowRecord $ws '127.0.1.62' 51001 443
-        New-FlowRecord $ws '127.0.2.62' 51002 443
+        New-FlowRecord 'eni-tgw1' '10.231.230.237' '127.0.1.62' 51001 443
+        New-FlowRecord 'eni-tgw2' '10.231.231.231' '127.0.2.62' 51002 443
       )
       $global:NcStub.DeleteGroupFailures = 1
     }
@@ -282,7 +297,8 @@ Describe 'verify/network-check.ps1' {
       $r.Output | Should -Match 'PASS .*Transit Gateway route table tgw-rtb-034b936460031dc3e'
       $r.Output | Should -Match 'PASS .*az1 task: TCP 443 from this workstation'
       $r.Output | Should -Match 'PASS .*az2 task: TCP 443 from this workstation'
-      $r.Output | Should -Match 'PASS .*alb-az2 subnet: in from the workstation'
+      $r.Output | Should -Match 'PASS .*alb-az2 subnet: in from the state network'
+      $r.Output | Should -Match 'PASS .*Flow logs: az1 task: out to the internet'
       $r.Output | Should -Match '52\.14\.1\.2'
     }
 

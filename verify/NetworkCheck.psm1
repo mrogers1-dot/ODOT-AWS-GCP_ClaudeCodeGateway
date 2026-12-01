@@ -199,11 +199,14 @@ function Test-InCidr([string] $Address, [string] $Cidr) {
   ((& $toNumber $Address) -band $mask) -eq ((& $toNumber $network) -band $mask)
 }
 
-# What the flow logs show, as one Check and Found per item: for each task, TCP 443 in from
-# the workstation (any of its addresses in $Workstation), out to the internet, and replies back, each accepted on a Transit
-# Gateway interface; and for each probe address, TCP 443 in from the workstation on one.
-# Only Transit Gateway interfaces count, because they're where traffic enters and leaves
-# the VPC.
+# What the flow logs show, as one Check and Found per item, each accepted TCP:
+#   - For each task, on the task's own network interface: 443 in from the workstation (any
+#     of its addresses in $Workstation), out to the internet, and replies back. A Transit
+#     Gateway interface logs its own address in place of the far end, so only the task's
+#     interface shows where its traffic went (VPC user guide, "Flow log record examples",
+#     traffic through a transit gateway).
+#   - For each probe address, on a Transit Gateway interface: 443 in to it from outside the
+#     VPC. The source shows as the Transit Gateway interface, not the workstation.
 function Get-FlowLogEvidence {
   param(
     [AllowEmptyCollection()] [object[]] $Records,
@@ -213,30 +216,32 @@ function Get-FlowLogEvidence {
     [object[]] $Task = @(),
     [object[]] $Probe = @()
   )
-  $tgw = @($Records | Where-Object { $_ -and $_.Eni -in $TransitGatewayEni -and $_.Action -eq 'ACCEPT' -and $_.Protocol -eq 6 })
+  $accepted = @($Records | Where-Object { $_ -and $_.Action -eq 'ACCEPT' -and $_.Protocol -eq 6 })
+  $tgw = @($accepted | Where-Object Eni -in $TransitGatewayEni)
   $inside = { param($ip) Test-InCidr $ip $VpcCidr }
   foreach ($t in $Task) {
+    $own = @($accepted | Where-Object Eni -eq $t.Eni)
     # A task with Inbound $false never started, so no inbound test reached it, but its
     # image pulls may still show outbound traffic.
     if ($t.Inbound -ne $false) {
       [pscustomobject] @{
         Check = "$($t.Name) task: in from the workstation"
-        Found = [bool] ($tgw | Where-Object { $_.Source -in $Workstation -and $_.Destination -eq $t.Ip -and $_.DestinationPort -eq 443 })
+        Found = [bool] ($own | Where-Object { $_.Source -in $Workstation -and $_.Destination -eq $t.Ip -and $_.DestinationPort -eq 443 })
       }
     }
     [pscustomobject] @{
       Check = "$($t.Name) task: out to the internet"
-      Found = [bool] ($tgw | Where-Object { $_.Source -eq $t.Ip -and $_.DestinationPort -eq 443 -and -not (& $inside $_.Destination) })
+      Found = [bool] ($own | Where-Object { $_.Source -eq $t.Ip -and $_.DestinationPort -eq 443 -and -not (& $inside $_.Destination) })
     }
     [pscustomobject] @{
       Check = "$($t.Name) task: replies from the internet"
-      Found = [bool] ($tgw | Where-Object { $_.Destination -eq $t.Ip -and $_.SourcePort -eq 443 -and -not (& $inside $_.Source) })
+      Found = [bool] ($own | Where-Object { $_.Destination -eq $t.Ip -and $_.SourcePort -eq 443 -and -not (& $inside $_.Source) })
     }
   }
   foreach ($p in $Probe) {
     [pscustomobject] @{
-      Check = "$($p.Name) subnet: in from the workstation"
-      Found = [bool] ($tgw | Where-Object { $_.Source -in $Workstation -and $_.Destination -eq $p.Ip -and $_.DestinationPort -eq 443 })
+      Check = "$($p.Name) subnet: in from the state network"
+      Found = [bool] ($tgw | Where-Object { $_.Destination -eq $p.Ip -and $_.DestinationPort -eq 443 })
     }
   }
 }

@@ -180,56 +180,70 @@ Describe 'ConvertFrom-FlowLogRecord' {
 Describe 'Get-FlowLogEvidence' {
   BeforeAll {
     $script:tgw = 'eni-tgw1', 'eni-tgw2'
-    $script:tasks = @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10' })
+    $script:tasks = @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Eni = 'eni-task1' })
     $script:probes = @([pscustomobject] @{ Name = 'alb-az1'; Ip = '10.231.230.190' })
-    function Get-Evidence([string[]] $Lines) {
-      $records = @($Lines | ForEach-Object { ConvertFrom-FlowLogRecord "2 577881328002 $_ 6 3 180 1764603000 1764603060 ACCEPT OK" })
-      $e = @{}
-      Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' `
-        -TransitGatewayEni $tgw -Task $tasks -Probe $probes | ForEach-Object { $e[$_.Check] = $_.Found }
-      $e
+    function ConvertFrom-Line([string] $Line, [string] $Action = 'ACCEPT') {
+      ConvertFrom-FlowLogRecord "2 577881328002 $Line 6 3 180 1764603000 1764603060 $Action OK"
     }
   }
 
-  It 'finds traffic in from the workstation, out to the internet, and back, on a Transit Gateway interface' {
-    $e = Get-Evidence @(
-      'eni-tgw1 10.115.140.139 10.231.230.10 51000 443'
-      'eni-tgw2 10.231.230.10 142.250.1.1 40000 443'
-      'eni-tgw2 142.250.1.1 10.231.230.10 443 40000'
-      'eni-tgw1 10.115.140.139 10.231.230.190 51001 443'
+  It 'reads a task''s traffic from its own interface, and a probe''s from a Transit Gateway interface, as AWS logs them' {
+    # A Transit Gateway interface logs its own address in place of the far end: as the
+    # source of traffic coming into the VPC, and as the destination of traffic leaving it.
+    # Only the task's own interface shows the real addresses (VPC user guide, "Flow log
+    # record examples", traffic through a transit gateway).
+    $records = @(
+      ConvertFrom-Line 'eni-task1 10.115.140.139 10.231.230.10 51000 443'
+      ConvertFrom-Line 'eni-task1 10.231.230.10 3.16.115.162 40000 443'
+      ConvertFrom-Line 'eni-task1 3.16.115.162 10.231.230.10 443 40000'
+      ConvertFrom-Line 'eni-tgw1 10.231.230.10 10.231.230.237 40000 443'
+      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 443'
     )
+    $e = @{}
+    Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' -TransitGatewayEni $tgw `
+      -Task $tasks -Probe $probes | ForEach-Object { $e[$_.Check] = $_.Found }
     $e.Keys | Should -HaveCount 4
     $e['az1 task: in from the workstation'] | Should -BeTrue
     $e['az1 task: out to the internet'] | Should -BeTrue
     $e['az1 task: replies from the internet'] | Should -BeTrue
-    $e['alb-az1 subnet: in from the workstation'] | Should -BeTrue
+    $e['alb-az1 subnet: in from the state network'] | Should -BeTrue
   }
 
   It 'looks only for outbound traffic from a task that never started, because no inbound test reached it' {
-    $records = @(ConvertFrom-FlowLogRecord '2 577881328002 eni-tgw2 10.231.230.10 3.12.1.1 40000 443 6 3 180 1764603000 1764603060 ACCEPT OK')
+    # The first run, on December 1, 2026: the image pull left the VPC, and nothing came back.
+    $records = @(ConvertFrom-Line 'eni-task1 10.231.230.10 3.16.115.162 40000 443')
     $e = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' -TransitGatewayEni $tgw `
-        -Task @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Inbound = $false }))
+        -Task @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Eni = 'eni-task1'; Inbound = $false }))
     $e.Check | Should -Be 'az1 task: out to the internet', 'az1 task: replies from the internet'
     $e.Found | Should -Be $true, $false
   }
 
   It 'accepts any of several workstation addresses, such as the one the task saw when a firewall translates it' {
-    $records = @(ConvertFrom-FlowLogRecord '2 577881328002 eni-tgw1 10.16.3.9 10.231.230.10 51000 443 6 3 180 1764603000 1764603060 ACCEPT OK')
+    $records = @(ConvertFrom-Line 'eni-task1 10.16.3.9 10.231.230.10 51000 443')
     $e = Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139', '10.16.3.9' -VpcCidr '10.231.230.0/23' `
       -TransitGatewayEni $tgw -Task $tasks -Probe $probes
     ($e | Where-Object Check -eq 'az1 task: in from the workstation').Found | Should -BeTrue
   }
 
-  It 'counts nothing seen only on the task''s own interface, or rejected, or on another port, or inside the VPC' {
+  It 'counts nothing rejected, on another port, from inside the VPC, or on the wrong interface' {
     $records = @(
-      ConvertFrom-FlowLogRecord '2 577881328002 eni-task 10.115.140.139 10.231.230.10 51000 443 6 3 180 1764603000 1764603060 ACCEPT OK'
-      ConvertFrom-FlowLogRecord '2 577881328002 eni-tgw1 10.115.140.139 10.231.230.190 51001 443 6 3 180 1764603000 1764603060 REJECT OK'
-      ConvertFrom-FlowLogRecord '2 577881328002 eni-tgw2 10.231.230.10 142.250.1.1 40000 80 6 3 180 1764603000 1764603060 ACCEPT OK'
-      ConvertFrom-FlowLogRecord '2 577881328002 eni-tgw2 10.231.231.5 10.231.230.10 443 40000 6 3 180 1764603000 1764603060 ACCEPT OK'
+      # Rejected by the task's security group.
+      ConvertFrom-Line 'eni-task1 10.115.140.139 10.231.230.10 51000 443' 'REJECT'
+      # Not HTTPS.
+      ConvertFrom-Line 'eni-task1 10.231.230.10 142.250.1.1 40000 80'
+      # From another subnet of the VPC, not the internet.
+      ConvertFrom-Line 'eni-task1 10.231.231.5 10.231.230.10 443 40000'
+      # Another task's interface, and a Transit Gateway interface, for this task's address.
+      ConvertFrom-Line 'eni-task2 10.231.230.10 142.250.1.1 40001 443'
+      ConvertFrom-Line 'eni-tgw2 142.250.1.1 10.231.230.10 443 40001'
+      # A probe address on the task's interface, or rejected, or on another port.
+      ConvertFrom-Line 'eni-task1 10.231.230.237 10.231.230.190 51001 443'
+      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 443' 'REJECT'
+      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 80'
     )
     $found = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' `
         -TransitGatewayEni $tgw -Task $tasks -Probe $probes | Where-Object Found)
-    $found | Should -HaveCount 0
+    $found.Check | Should -BeNullOrEmpty
   }
 }
 

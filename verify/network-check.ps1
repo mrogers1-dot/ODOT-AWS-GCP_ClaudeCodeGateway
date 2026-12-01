@@ -31,6 +31,9 @@
 param(
   # How long to wait for the flow logs. 0 checks them once.
   [int] $FlowLogWaitMinutes = 25,
+  # How long to wait for the tasks to start. ECS keeps retrying an image pull that times
+  # out; on December 1, 2026 it was still retrying after 6 minutes.
+  [int] $TaskStartMinutes = 10,
   # For tests: a copy of the settings file to read instead, and shorter waits.
   [string] $SettingsPath = (Join-Path $PSScriptRoot '..\config\settings.yaml'),
   [int] $PollSeconds = 10,
@@ -237,12 +240,12 @@ try {
       continue
     }
     $tasks += [pscustomobject] @{ Az = $subnet.Az; Subnet = $subnet; Arn = $run.tasks[0].taskArn; Id = ($run.tasks[0].taskArn -split '/')[-1]
-      Ip = $null; Running = $false; Stopped = $false; Problem = $null; Log = $null }
+      Ip = $null; Eni = $null; Status = $null; Running = $false; Stopped = $false; Problem = $null; Log = $null }
   }
 
   # Each task is RUNNING once its image is pulled and its log stream exists.
-  Write-Host "Waiting for $($tasks.Count) tasks to start."
-  $deadline = (Get-Date).AddMinutes(5)
+  Write-Host "Waiting up to $TaskStartMinutes minutes for $($tasks.Count) tasks to start."
+  $deadline = (Get-Date).AddMinutes($TaskStartMinutes)
   while ($true) {
     $pending = @($tasks | Where-Object { -not $_.Running -and -not $_.Stopped })
     if ($pending.Count -eq 0) { break }
@@ -252,6 +255,9 @@ try {
       $details = @($d.attachments | Where-Object type -eq 'ElasticNetworkInterface' | ForEach-Object details)
       $ip = ($details | Where-Object name -eq 'privateIPv4Address').value
       if ($ip) { $t.Ip = $ip }
+      $eni = ($details | Where-Object name -eq 'networkInterfaceId').value
+      if ($eni) { $t.Eni = $eni }
+      $t.Status = $d.lastStatus
       if ($d.lastStatus -eq 'RUNNING') { $t.Running = $true }
       elseif ($d.lastStatus -eq 'STOPPED') {
         $t.Stopped = $true
@@ -264,7 +270,11 @@ try {
   foreach ($t in $tasks) {
     if ($t.Running) { Add-Result 'N3 2, 3' "$($t.Az) task started at $($t.Ip) in $($t.Subnet.Cidr), so it reached ECR and CloudWatch Logs" $true }
     elseif ($t.Stopped) { Add-Result 'N3 2, 3' "$($t.Az) task started" $false $t.Problem }
-    else { Add-Result 'N3 2, 3' "$($t.Az) task started" $false 'it still wasn''t running after 5 minutes' }
+    else {
+      Add-Result 'N3 2, 3' "$($t.Az) task started" $false ("still $($t.Status) after $TaskStartMinutes minutes, so ECS was still trying to pull its " +
+        'image from ECR, which it reaches through the Transit Gateway and the shared services VPC. That points at N3 items 2 and 3: ' +
+        'the shared services return path and the default route. The flow logs below show whether the pull attempts got replies.')
+    }
   }
 
   # Nothing listens in the load balancer subnets, so this connection fails either way. The
@@ -343,12 +353,13 @@ try {
   }
 }
 
-# 6. The flow logs, on the Transit Gateway interfaces. A record's timestamp is the start of
-# its aggregation window, up to 10 minutes before the traffic.
+# 6. The flow logs: each task's own interface, and the Transit Gateway interfaces for the
+# probes. A record's timestamp is the start of its aggregation window, up to 10 minutes
+# before the traffic.
 $workstations = @(@($workstation) + @($tasks | ForEach-Object { if ($_.Log) { $_.Log.Inbound } }) | Where-Object { $_ } | Sort-Object -Unique)
 # A task that never started sent no inbound test, but its image pulls may show whether
 # traffic leaves the VPC and whether replies come back.
-$ranTasks = @($tasks | Where-Object Ip | ForEach-Object { [pscustomobject] @{ Name = $_.Az; Ip = $_.Ip; Inbound = $_.Running } })
+$ranTasks = @($tasks | Where-Object Eni | ForEach-Object { [pscustomobject] @{ Name = $_.Az; Ip = $_.Ip; Eni = $_.Eni; Inbound = $_.Running } })
 $flowStart = [DateTimeOffset]::new($startedAt).AddMinutes(-11).ToUnixTimeMilliseconds()
 $flowLogGroup = "/vpc/$($s.project.name)/flow-logs"
 $pattern = '[version, account, eni, source, destination, srcport, dstport, protocol, packets, bytes, start, end, action, status=OK]'
