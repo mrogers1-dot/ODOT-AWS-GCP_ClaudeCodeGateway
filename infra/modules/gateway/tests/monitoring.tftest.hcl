@@ -22,6 +22,24 @@ override_resource {
   override_during = plan
   values          = { arn = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning" }
 }
+# The load balancer alarms' dimensions. Each ARN is set too, because the listener and the
+# service check that theirs are well formed.
+override_resource {
+  target          = aws_lb.this
+  override_during = plan
+  values = {
+    arn        = "arn:aws:elasticloadbalancing:us-east-2:577881328002:loadbalancer/app/claude-gateway-prod-alb/abc123"
+    arn_suffix = "app/claude-gateway-prod-alb/abc123"
+  }
+}
+override_resource {
+  target          = aws_lb_target_group.gateway
+  override_during = plan
+  values = {
+    arn        = "arn:aws:elasticloadbalancing:us-east-2:577881328002:targetgroup/claude-gateway-prod-gateway/def456"
+    arn_suffix = "targetgroup/claude-gateway-prod-gateway/def456"
+  }
+}
 
 variables {
   environment      = "prod"
@@ -171,5 +189,248 @@ run "topic_policies" {
       ]) == 1
     ])])
     error_message = "Each topic must let only sns:Publish from this environment's alarms (alarm:claude-gateway-dev-*), EventBridge rules (rule/claude-gateway-dev-*), and database (db:claude-gateway-dev), in this account."
+  }
+}
+
+# Design, Observability: the alarms table. Production, with the Bedrock fallback on, has
+# every alarm. Each alarm is reduced to strings, so a failure shows which one differs.
+run "alarms" {
+  command = plan
+
+  assert {
+    condition = { for k, a in aws_cloudwatch_metric_alarm.this : k => {
+      metric     = "${a.namespace} ${a.metric_name} ${a.statistic}"
+      dimensions = a.dimensions == null ? "{}" : jsonencode(a.dimensions)
+      rule       = "${a.comparison_operator} ${a.threshold} over ${a.evaluation_periods} x ${a.period}s"
+      missing    = a.treat_missing_data
+      alarm_to   = join(",", sort(a.alarm_actions))
+      ok_to      = a.ok_actions == null ? "" : join(",", sort(a.ok_actions))
+      } } == {
+      # Requirement 9.3: no healthy targets, and fewer than the minimum. No data means no
+      # service, so it counts as breaching.
+      no-healthy-targets = {
+        metric     = "AWS/ApplicationELB HealthyHostCount Minimum"
+        dimensions = jsonencode({ LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
+        rule       = "LessThanThreshold 1 over 2 x 60s"
+        missing    = "breaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-critical"
+        ok_to      = ""
+      }
+      below-minimum-healthy = {
+        metric     = "AWS/ApplicationELB HealthyHostCount Minimum"
+        dimensions = jsonencode({ LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
+        rule       = "LessThanThreshold 2 over 5 x 60s"
+        missing    = "breaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # Requirement 9.3: elevated 5xx. Each is published only when it's above 0.
+      alb-5xx = {
+        metric     = "AWS/ApplicationELB HTTPCode_ELB_5XX_Count Sum"
+        dimensions = jsonencode({ LoadBalancer = "app/claude-gateway-prod-alb/abc123" })
+        rule       = "GreaterThanOrEqualToThreshold 10 over 1 x 300s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-critical"
+        ok_to      = ""
+      }
+      gateway-5xx = {
+        metric     = "AWS/ApplicationELB HTTPCode_Target_5XX_Count Sum"
+        dimensions = jsonencode({ LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
+        rule       = "GreaterThanOrEqualToThreshold 20 over 1 x 300s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # Requirement 9.3: fewer running tasks than the minimum. At the maximum for 30
+      # minutes means it's time to raise it; no data there isn't a reason to.
+      tasks-below-minimum = {
+        metric     = "ECS/ContainerInsights RunningTaskCount Minimum"
+        dimensions = jsonencode({ ClusterName = "claude-gateway-prod", ServiceName = "claude-gateway-prod" })
+        rule       = "LessThanThreshold 2 over 5 x 60s"
+        missing    = "breaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      at-scaling-maximum = {
+        metric     = "ECS/ContainerInsights RunningTaskCount Minimum"
+        dimensions = jsonencode({ ClusterName = "claude-gateway-prod", ServiceName = "claude-gateway-prod" })
+        rule       = "GreaterThanOrEqualToThreshold 4 over 30 x 60s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # From the log group's metric filters. No matching log line means no data.
+      upstream-request-limit = {
+        metric     = "claude-gateway/prod UpstreamRequestLimitReached Sum"
+        dimensions = "{}"
+        rule       = "GreaterThanOrEqualToThreshold 1 over 1 x 300s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # Requirements 5.7 and 9.3.
+      token-refresh-failing = {
+        metric     = "claude-gateway/prod TokenRefreshFailed Sum"
+        dimensions = "{}"
+        rule       = "GreaterThanOrEqualToThreshold 2 over 1 x 900s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-critical"
+        ok_to      = ""
+      }
+      google-token-warning = {
+        metric     = "claude-gateway/prod GoogleTokenExpiryWarning Sum"
+        dimensions = "{}"
+        rule       = "GreaterThanOrEqualToThreshold 1 over 1 x 900s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # Requirement 9.11: warns when Bedrock starts serving, and again when it stops.
+      bedrock-fallback-used = {
+        metric     = "claude-gateway/prod BedrockFallbackUsed Sum"
+        dimensions = "{}"
+        rule       = "GreaterThanOrEqualToThreshold 1 over 1 x 300s"
+        missing    = "notBreaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+      }
+      # Requirement 9.3: RDS CPU, free storage (5 GiB), connections (60% of db.t4g.small's
+      # 180), and memory (10% of its 2 GiB).
+      rds-cpu = {
+        metric     = "AWS/RDS CPUUtilization Average"
+        dimensions = jsonencode({ DBInstanceIdentifier = "claude-gateway-prod" })
+        rule       = "GreaterThanThreshold 80 over 15 x 60s"
+        missing    = "missing"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      rds-storage = {
+        metric     = "AWS/RDS FreeStorageSpace Minimum"
+        dimensions = jsonencode({ DBInstanceIdentifier = "claude-gateway-prod" })
+        rule       = "LessThanThreshold 5368709120 over 5 x 60s"
+        missing    = "missing"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      rds-connections = {
+        metric     = "AWS/RDS DatabaseConnections Maximum"
+        dimensions = jsonencode({ DBInstanceIdentifier = "claude-gateway-prod" })
+        rule       = "GreaterThanThreshold 108 over 5 x 60s"
+        missing    = "missing"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      rds-memory = {
+        metric     = "AWS/RDS FreeableMemory Minimum"
+        dimensions = jsonencode({ DBInstanceIdentifier = "claude-gateway-prod" })
+        rule       = "LessThanThreshold 214748364 over 15 x 60s"
+        missing    = "missing"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+    }
+    error_message = "The alarms must be exactly the design's Observability table, with Production's thresholds."
+  }
+  assert {
+    # The topic policies admit alarms by this prefix.
+    condition = alltrue([for k, a in aws_cloudwatch_metric_alarm.this : (
+      a.alarm_name == "claude-gateway-prod-${k}" && a.tags.Name == a.alarm_name &&
+      a.actions_enabled == true && length(a.alarm_description) > 0 &&
+      length(coalesce(a.insufficient_data_actions, [])) == 0
+    )])
+    error_message = "Each alarm must be named claude-gateway-prod-<alarm>, Name-tagged, enabled, described, and send nothing on insufficient data."
+  }
+}
+
+# Development's thresholds come from its own task counts and instance class
+# (db.t4g.micro: 80 connections, 1 GiB), and it has no Bedrock alarm with the fallback off.
+run "development_alarms" {
+  command = plan
+
+  variables {
+    environment = "dev"
+    settings    = yamldecode(file("tests/fixture-settings.yaml")).environments.dev
+  }
+
+  assert {
+    condition = toset(keys(aws_cloudwatch_metric_alarm.this)) == toset([
+      "no-healthy-targets", "below-minimum-healthy", "alb-5xx", "gateway-5xx", "tasks-below-minimum", "at-scaling-maximum",
+      "upstream-request-limit", "token-refresh-failing", "google-token-warning", "rds-cpu", "rds-storage", "rds-connections", "rds-memory",
+    ])
+    error_message = "Development, with the Bedrock fallback off, must have every alarm but bedrock-fallback-used."
+  }
+  assert {
+    condition = { for k in ["below-minimum-healthy", "tasks-below-minimum", "at-scaling-maximum", "rds-connections", "rds-memory"] : k => aws_cloudwatch_metric_alarm.this[k].threshold } == {
+      below-minimum-healthy = 1
+      tasks-below-minimum   = 1
+      at-scaling-maximum    = 2
+      rds-connections       = 48
+      rds-memory            = 107374182
+    }
+    error_message = "Development's thresholds must follow its min_tasks (1), max_tasks (2), and db.t4g.micro (48 connections, 107374182 bytes)."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.this["tasks-below-minimum"].dimensions == tomap({ ClusterName = "claude-gateway-dev", ServiceName = "claude-gateway-dev" }) &&
+      aws_cloudwatch_metric_alarm.this["rds-cpu"].dimensions == tomap({ DBInstanceIdentifier = "claude-gateway-dev" }) &&
+      aws_cloudwatch_metric_alarm.this["token-refresh-failing"].namespace == "claude-gateway/dev" &&
+      aws_cloudwatch_metric_alarm.this["token-refresh-failing"].alarm_name == "claude-gateway-dev-token-refresh-failing"
+    )
+    error_message = "Development's alarms must watch its own service, database, and metric namespace, and carry its own prefix."
+  }
+}
+
+# Requirement 9.11: the Bedrock alarm follows the setting, not the environment.
+run "no_bedrock_alarm_while_the_fallback_is_off" {
+  command = plan
+
+  variables {
+    settings = merge(yamldecode(file("tests/fixture-settings.yaml")).environments.prod, { bedrock = { enabled = false, region = "us-east-2" } })
+  }
+
+  assert {
+    condition     = !contains(keys(aws_cloudwatch_metric_alarm.this), "bedrock-fallback-used") && !contains(keys(aws_cloudwatch_log_metric_filter.this), "bedrock-fallback-used")
+    error_message = "With bedrock.enabled false, there must be no Bedrock alarm and no Bedrock metric filter."
+  }
+}
+
+# The log-based alarms' metric filters, on the whole log group: CloudWatch metric filters
+# can't be limited to a log stream. The Bedrock pattern is a placeholder until task 15.3.
+run "log_metric_filters" {
+  command = plan
+
+  assert {
+    condition = { for k, f in aws_cloudwatch_log_metric_filter.this : k => {
+      name      = f.name
+      log_group = f.log_group_name
+      pattern   = f.pattern
+      metric    = "${f.metric_transformation[0].namespace} ${f.metric_transformation[0].name} ${f.metric_transformation[0].value}"
+      } } == {
+      upstream-request-limit = {
+        name      = "claude-gateway-prod-upstream-request-limit"
+        log_group = "/ecs/claude-gateway-prod"
+        pattern   = "\"client requests are open\""
+        metric    = "claude-gateway/prod UpstreamRequestLimitReached 1"
+      }
+      token-refresh-failing = {
+        name      = "claude-gateway-prod-token-refresh-failing"
+        log_group = "/ecs/claude-gateway-prod"
+        pattern   = "\"TOKEN_REFRESH_FAILED\""
+        metric    = "claude-gateway/prod TokenRefreshFailed 1"
+      }
+      google-token-warning = {
+        name      = "claude-gateway-prod-google-token-warning"
+        log_group = "/ecs/claude-gateway-prod"
+        pattern   = "\"Google issued an access token that expires in\""
+        metric    = "claude-gateway/prod GoogleTokenExpiryWarning 1"
+      }
+      bedrock-fallback-used = {
+        name      = "claude-gateway-prod-bedrock-fallback-used"
+        log_group = "/ecs/claude-gateway-prod"
+        pattern   = "{ $.upstream = \"bedrock-fallback\" }"
+        metric    = "claude-gateway/prod BedrockFallbackUsed 1"
+      }
+    }
+    error_message = "Each log-based alarm must have a metric filter on /ecs/claude-gateway-prod with the design's pattern, counting 1 per match into its alarm's metric."
   }
 }

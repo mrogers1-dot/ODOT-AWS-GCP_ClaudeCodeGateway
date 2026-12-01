@@ -701,13 +701,20 @@ Google sees requests from the shared services VPC's public IPs, which verificati
 | Tasks below minimum | `ECS/ContainerInsights` `RunningTaskCount` | < `gateway.min_tasks` for 5 min | warning |
 | At scaling maximum | `RunningTaskCount` | = `gateway.max_tasks` for 30 min | warning (time to raise the maximum) |
 | Upstream request limit reached | Metric filter for `client requests are open` | ≥ 1 in 5 min | warning |
-| Token refresh failing | Metric filter `TOKEN_REFRESH_FAILED` on the `token-refresher` streams | ≥ 2 in 15 min | critical |
+| Token refresh failing | Metric filter `TOKEN_REFRESH_FAILED` on the log group. A metric filter can't be limited to a log stream, and only the token refresher logs this | ≥ 2 in 15 min | critical |
 | Google token warning | Metric filter for `Google issued an access token that expires in` | ≥ 1 in 15 min | warning |
 | Bedrock fallback used (only while it's enabled, Requirement 9.11) | Metric filter for requests the gateway's log attributes to upstream `bedrock-fallback`. The exact pattern is taken from the Development failover test | ≥ 1 in 5 min, missing data treated as not breaching | warning (Vertex AI is failing, and spend is on the AWS bill). The alarm also notifies the warning topic when it returns to OK, which means Vertex AI is serving again |
 | RDS CPU | `CPUUtilization` | > 80% for 15 min | warning |
 | RDS storage | `FreeStorageSpace` | < 5 GiB | warning |
 | RDS connections | `DatabaseConnections` | > 60% of the instance's `max_connections` | warning |
 | RDS memory | `FreeableMemory` | < 10% of instance memory for 15 min | warning |
+
+- How the alarms read the table (decided December 1, 2026):
+  - "For N min" is N one-minute periods, all breaching, so one dip doesn't fire. "≥ X in N min" is one N-minute sum. RDS storage and connections, which give no window, use 5 one-minute periods.
+  - Missing data: the 5xx and log-based alarms treat it as not breaching, because those metrics are published only when there's something to count. The healthy-target and below-minimum task alarms treat it as breaching, because no data there means no service. The at-maximum alarm treats it as not breaching, and the RDS alarms use CloudWatch's default.
+  - Only the Bedrock fallback alarm notifies when it returns to OK.
+  - The connection and memory thresholds come from each instance class's approximate connections and memory, the table in `rds.tf` that the connection budget also uses.
+  - The log-based alarms count into the metric namespace `claude-gateway/<env>`. Until task 15.3 takes the real pattern from the Development failover test, the Bedrock fallback alarm's pattern is the placeholder `{ $.upstream = "bedrock-fallback" }`, which matches only a JSON log line that names the upstream.
 
 - Event notifications:
   - RDS event subscription for the instance's `failover`, `failure`, `low storage`, `maintenance`, and `notification` categories → warning (failure → critical).

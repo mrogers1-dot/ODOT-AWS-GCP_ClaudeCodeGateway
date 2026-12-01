@@ -38,21 +38,27 @@ resource "aws_db_parameter_group" "this" {
   }
 }
 
-# Design, Database: connection budget. Each task holds a pool of up to 5 connections, and
-# a deployment can run twice max_tasks while old and new tasks overlap (maximum_percent
-# 200). PostgreSQL's default max_connections is LEAST(DBInstanceClassMemory/9531392, 5000),
-# where DBInstanceClassMemory is the class's memory less what RDS reserves, so these are
-# conservative approximations. A class not listed stops the plan until it's added.
+# The instance classes this design names: each one's memory, and its approximate
+# max_connections. PostgreSQL's default max_connections is
+# LEAST(DBInstanceClassMemory/9531392, 5000), where DBInstanceClassMemory is the class's
+# memory less what RDS reserves, so these are conservative approximations. A class not
+# listed stops the plan until it's added. The connection and memory alarms
+# (monitoring.tf) take their thresholds from here too.
 locals {
-  approximate_max_connections = {
-    "db.t4g.micro"  = 80  # 1 GiB
-    "db.t4g.small"  = 180 # 2 GiB
-    "db.t4g.medium" = 400 # 4 GiB
-    "db.m7g.large"  = 800 # 8 GiB
+  instance_classes = {
+    "db.t4g.micro"  = { memory_gib = 1, max_connections = 80 }
+    "db.t4g.small"  = { memory_gib = 2, max_connections = 180 }
+    "db.t4g.medium" = { memory_gib = 4, max_connections = 400 }
+    "db.m7g.large"  = { memory_gib = 8, max_connections = 800 }
   }
+  instance_class = lookup(local.instance_classes, local.database.instance_class, { memory_gib = 0, max_connections = 0 })
+
+  # Design, Database: connection budget. Each task holds a pool of up to 5 connections,
+  # and a deployment can run twice max_tasks while old and new tasks overlap
+  # (maximum_percent 200).
   connections_per_task  = 5
   connections_needed    = local.max_tasks * 2 * local.connections_per_task
-  connections_available = lookup(local.approximate_max_connections, local.database.instance_class, 0)
+  connections_available = local.instance_class.max_connections
 }
 
 resource "aws_db_subnet_group" "this" {
@@ -113,7 +119,7 @@ resource "aws_db_instance" "this" {
   lifecycle {
     precondition {
       condition     = local.connections_needed <= local.connections_available
-      error_message = "${local.env_path}.gateway.max_tasks (${local.max_tasks}) needs up to ${local.connections_needed} database connections during a deployment, more than ${local.env_path}.database.instance_class (${local.database.instance_class}) allows (${local.connections_available}; 0 means the class isn't in approximate_max_connections in rds.tf). Lower max_tasks or choose a larger class."
+      error_message = "${local.env_path}.gateway.max_tasks (${local.max_tasks}) needs up to ${local.connections_needed} database connections during a deployment, more than ${local.env_path}.database.instance_class (${local.database.instance_class}) allows (${local.connections_available}; 0 means the class isn't in instance_classes in rds.tf). Lower max_tasks or choose a larger class."
     }
   }
 }

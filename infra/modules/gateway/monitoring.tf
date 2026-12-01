@@ -86,3 +86,263 @@ resource "aws_sns_topic_subscription" "email" {
   protocol  = "email"
   endpoint  = each.value.email
 }
+
+# Design, Observability: the alarms table, one definition per alarm. Thresholds that depend
+# on the environment come from its task counts and instance class (rds.tf). A definition
+# with a pattern counts matching lines in the log group into its own metric. Metric
+# filters can't be limited to a log stream, so each pattern is one only its container
+# logs.
+locals {
+  # The log-based alarms' metrics, one namespace per environment.
+  log_metric_namespace = "${var.project.name}/${var.environment}"
+
+  load_balancer_dimensions = { LoadBalancer = aws_lb.this.arn_suffix }
+  target_group_dimensions  = { LoadBalancer = aws_lb.this.arn_suffix, TargetGroup = aws_lb_target_group.gateway.arn_suffix }
+  service_dimensions       = { ClusterName = aws_ecs_cluster.this.name, ServiceName = aws_ecs_service.this.name }
+  database_dimensions      = { DBInstanceIdentifier = aws_db_instance.this.identifier }
+
+  # What a definition doesn't say: no dimensions, no metric filter, and no notice when it
+  # returns to OK.
+  alarm_defaults = { dimensions = null, pattern = null, notify_ok = false }
+
+  alarms = { for k, a in merge(
+    {
+      # Requirement 9.3. No data from the load balancer or Container Insights means no
+      # service, so it counts as breaching.
+      no-healthy-targets = {
+        description = "No gateway task is passing the load balancer's health check, so developers can't reach the gateway."
+        topic       = "critical"
+        namespace   = "AWS/ApplicationELB"
+        metric      = "HealthyHostCount"
+        dimensions  = local.target_group_dimensions
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = 1
+        period      = 60
+        periods     = 2
+        missing     = "breaching"
+      }
+      below-minimum-healthy = {
+        description = "Fewer gateway tasks are healthy than gateway.min_tasks (${local.min_tasks}) for 5 minutes."
+        topic       = "warning"
+        namespace   = "AWS/ApplicationELB"
+        metric      = "HealthyHostCount"
+        dimensions  = local.target_group_dimensions
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = local.min_tasks
+        period      = 60
+        periods     = 5
+        missing     = "breaching"
+      }
+      # Requirement 9.3. Each is published only when it's above 0.
+      alb-5xx = {
+        description = "The load balancer itself answered 5xx 10 or more times in 5 minutes, usually because no task could take the request."
+        topic       = "critical"
+        namespace   = "AWS/ApplicationELB"
+        metric      = "HTTPCode_ELB_5XX_Count"
+        dimensions  = local.load_balancer_dimensions
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 10
+        period      = 300
+        periods     = 1
+        missing     = "notBreaching"
+      }
+      gateway-5xx = {
+        description = "The gateway answered 5xx 20 or more times in 5 minutes. Its logs say why."
+        topic       = "warning"
+        namespace   = "AWS/ApplicationELB"
+        metric      = "HTTPCode_Target_5XX_Count"
+        dimensions  = local.target_group_dimensions
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 20
+        period      = 300
+        periods     = 1
+        missing     = "notBreaching"
+      }
+      # Requirement 9.3.
+      tasks-below-minimum = {
+        description = "Fewer gateway tasks are running than gateway.min_tasks (${local.min_tasks}) for 5 minutes."
+        topic       = "warning"
+        namespace   = "ECS/ContainerInsights"
+        metric      = "RunningTaskCount"
+        dimensions  = local.service_dimensions
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = local.min_tasks
+        period      = 60
+        periods     = 5
+        missing     = "breaching"
+      }
+      # No data here isn't a reason to raise the maximum.
+      at-scaling-maximum = {
+        description = "The service has run at gateway.max_tasks (${local.max_tasks}) for 30 minutes. Time to raise it in config/settings.yaml."
+        topic       = "warning"
+        namespace   = "ECS/ContainerInsights"
+        metric      = "RunningTaskCount"
+        dimensions  = local.service_dimensions
+        statistic   = "Minimum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = local.max_tasks
+        period      = 60
+        periods     = 30
+        missing     = "notBreaching"
+      }
+      # From the log group. No matching line means no data, which isn't breaching.
+      upstream-request-limit = {
+        description = "A gateway task reached its limit on concurrent upstream requests, so requests are queuing."
+        topic       = "warning"
+        pattern     = "\"client requests are open\""
+        namespace   = local.log_metric_namespace
+        metric      = "UpstreamRequestLimitReached"
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 1
+        period      = 300
+        periods     = 1
+        missing     = "notBreaching"
+      }
+      # Requirements 5.7 and 9.3: only the token refresher logs this.
+      token-refresh-failing = {
+        description = "The token refresher failed to get an AWS token for Google twice in 15 minutes. Vertex AI stops working when the current token expires."
+        topic       = "critical"
+        pattern     = "\"TOKEN_REFRESH_FAILED\""
+        namespace   = local.log_metric_namespace
+        metric      = "TokenRefreshFailed"
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 2
+        period      = 900
+        periods     = 1
+        missing     = "notBreaching"
+      }
+      google-token-warning = {
+        description = "The gateway logged that Google issued an access token close to expiry."
+        topic       = "warning"
+        pattern     = "\"Google issued an access token that expires in\""
+        namespace   = local.log_metric_namespace
+        metric      = "GoogleTokenExpiryWarning"
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 1
+        period      = 900
+        periods     = 1
+        missing     = "notBreaching"
+      }
+      # Requirement 9.3. Storage 5 GiB; connections 60% and memory 10% of the class's.
+      rds-cpu = {
+        description = "The database's CPU has been above 80% for 15 minutes. If it stays high, move to a larger class."
+        topic       = "warning"
+        namespace   = "AWS/RDS"
+        metric      = "CPUUtilization"
+        dimensions  = local.database_dimensions
+        statistic   = "Average"
+        comparison  = "GreaterThanThreshold"
+        threshold   = 80
+        period      = 60
+        periods     = 15
+        missing     = "missing"
+      }
+      rds-storage = {
+        description = "The database has less than 5 GiB of free storage for 5 minutes."
+        topic       = "warning"
+        namespace   = "AWS/RDS"
+        metric      = "FreeStorageSpace"
+        dimensions  = local.database_dimensions
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = 5 * 1073741824
+        period      = 60
+        periods     = 5
+        missing     = "missing"
+      }
+      rds-connections = {
+        description = "The database has had more than 60% of its approximate connection limit (${local.connections_available}) open for 5 minutes."
+        topic       = "warning"
+        namespace   = "AWS/RDS"
+        metric      = "DatabaseConnections"
+        dimensions  = local.database_dimensions
+        statistic   = "Maximum"
+        comparison  = "GreaterThanThreshold"
+        threshold   = floor(local.connections_available * 60 / 100)
+        period      = 60
+        periods     = 5
+        missing     = "missing"
+      }
+      rds-memory = {
+        description = "The database has had less than 10% of its memory free for 15 minutes."
+        topic       = "warning"
+        namespace   = "AWS/RDS"
+        metric      = "FreeableMemory"
+        dimensions  = local.database_dimensions
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = floor(local.instance_class.memory_gib * 1073741824 / 10)
+        period      = 60
+        periods     = 15
+        missing     = "missing"
+      }
+    },
+    # Requirement 9.11, only while the fallback is on: warns when Bedrock starts serving
+    # and again when Vertex AI takes requests back. The pattern is a placeholder until
+    # task 15.3 takes the real one from the Development failover test. Written as a
+    # filtered for expression, because a conditional can't choose between objects of
+    # different shapes.
+    { for k, a in {
+      bedrock-fallback-used = {
+        description = "The gateway sent requests to the Bedrock fallback, so Vertex AI is failing and model spend is on the AWS bill. An OK notice follows when Vertex AI serves again."
+        topic       = "warning"
+        pattern     = "{ $.upstream = \"bedrock-fallback\" }"
+        namespace   = local.log_metric_namespace
+        metric      = "BedrockFallbackUsed"
+        statistic   = "Sum"
+        comparison  = "GreaterThanOrEqualToThreshold"
+        threshold   = 1
+        period      = 300
+        periods     = 1
+        missing     = "notBreaching"
+        notify_ok   = true
+      }
+    } : k => a if local.bedrock.enabled },
+  ) : k => merge(local.alarm_defaults, a) }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "this" {
+  for_each = { for k, a in local.alarms : k => a if a.pattern != null }
+
+  name           = "${local.name}-${each.key}"
+  log_group_name = aws_cloudwatch_log_group.gateway.name
+  pattern        = each.value.pattern
+
+  metric_transformation {
+    name      = each.value.metric
+    namespace = each.value.namespace
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "this" {
+  for_each = local.alarms
+
+  # The topic policies admit alarms by this prefix.
+  alarm_name        = "${local.name}-${each.key}"
+  alarm_description = each.value.description
+
+  namespace           = each.value.namespace
+  metric_name         = each.value.metric
+  dimensions          = each.value.dimensions
+  statistic           = each.value.statistic
+  comparison_operator = each.value.comparison
+  threshold           = each.value.threshold
+  period              = each.value.period
+  evaluation_periods  = each.value.periods
+  treat_missing_data  = each.value.missing
+
+  actions_enabled = true
+  alarm_actions   = [aws_sns_topic.this[each.value.topic].arn]
+  ok_actions      = each.value.notify_ok ? [aws_sns_topic.this[each.value.topic].arn] : []
+
+  tags = { Name = "${local.name}-${each.key}" }
+}
