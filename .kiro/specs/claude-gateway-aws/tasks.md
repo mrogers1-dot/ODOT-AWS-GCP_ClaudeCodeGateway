@@ -297,9 +297,10 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done. `ecs.tf` builds `local.config_init_container`, `local.token_refresher_container`, and `local.gateway_container` on shared user, filesystem, and log settings. The design gave no health check timings; the refresher's checks every 30 s with a 5 s timeout, 3 retries, and a 60 s start period. The gateway's entry point, `claude`, is named in the task definition, so it doesn't depend on the image's (task 8). `config-init` logs under the `token-refresher` prefix, its image's. The JWT and database secrets are taken from their secret versions, so no task starts before Terraform has written them. Image references are `null` while a digest is. `tests/ecs.tftest.hcl` checks the values. `tests/ecs.tests.ps1` (Pester) checks what a plan can't show: `desired_count` ignored after creation, and the service created after the listener, without which ECS refuses to register tasks with the target group.
   - _Requirements: 3.1, 3.2, 3.3, 3.9, 3.10, 3.12, 5.7, 5.16, 7.1, 8.6, 8.8, 9.1, 9.2_
 
-- [ ] 10.11 Autoscaling
+- [x] 10.11 Autoscaling
   - **Red:** a test expects a scalable target between `gateway.min_tasks` and `gateway.max_tasks`, target tracking on average CPU 60% and memory 70%, a 300 s scale-in cooldown, and a 60 s scale-out cooldown.
   - **Green:** `autoscaling.tf`.
+  - Done. `aws_appautoscaling_target.this` scales the service's desired count, and `aws_appautoscaling_policy.this`, keyed `cpu` and `memory`, holds the two target tracking policies. `tests/autoscaling.tftest.hcl` checks the values. The cluster and the service have the same name, so a plan can't show which one the target's `resource_id` is built from. `tests/autoscaling.tests.ps1` (Pester) reads the code for references to both, which make the target wait for the service.
   - _Requirements: 3.3, 3.11_
 
 - [ ] 10.12 Alarms, notifications, and dashboard

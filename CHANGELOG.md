@@ -4,6 +4,15 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-12-01
+
+### Added
+
+- Task 10.11: the ECS service's autoscaling in the gateway module (`autoscaling.tf`).
+  - A scalable target for the desired count of service `claude-gateway-<env>`, between `gateway.min_tasks` and `gateway.max_tasks` (Production 2–4, Development 1–2), with a `Name` tag. It refers to the cluster and the service, so it's registered after the service exists.
+  - Two target tracking policies, `claude-gateway-<env>-cpu` on average CPU at 60% and `claude-gateway-<env>-memory` on average memory at 70%. Each has a 300 s scale-in cooldown and a 60 s scale-out cooldown, with scale-in on.
+  `tests/autoscaling.tftest.hcl` (3 runs) checks Production's and Development's targets and both policies. `tests/autoscaling.tests.ps1` (1 Pester check) reads the code for the target's references to the cluster and the service. Each test failed first. Fifteen deliberate mistakes were each caught, among them CPU at 70%, the memory metric for CPU, ALB request count, swapped cooldowns, scale-in off, the minimum from `max_tasks` or at 0, a fixed maximum, the running count instead of the desired count, step scaling, a third policy, and the cluster's name in place of the service's.
+
 ## 2026-11-30
 
 ### Added
