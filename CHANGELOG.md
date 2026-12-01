@@ -8,6 +8,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- Task 10.13, the gateway module's outputs. The design lists four module outputs, but only `acm_validation_records` existed, and no task added the rest, which tasks 13, 14, and 17 need. The module now also outputs `alb_dns_name` (the target of the hostname's CNAME in state DNS), `task_role_arn` (what the federation spike runs as), and `oidc_secret_arn` (where the operator sets the OIDC client secret). `tests/outputs.tftest.hcl` (1 run) checks each, and it failed first. Three deliberate mistakes were each caught: the load balancer's ARN for its DNS name, the execution role for the task role, and the JWT secret for the OIDC secret.
 - Task 10.12, the dashboard, in the gateway module (`dashboard.tf`). This completes task 10.12.
   - Dashboard `claude-gateway-<env>`: time series in us-east-2 of requests, 5xx responses (the load balancer's and the gateway's), healthy targets, running tasks, the tasks' CPU and memory, and the database's CPU, connections, and free storage. It watches the same load balancer, target group, service, and database as the alarms, through the dimensions `monitoring.tf` defines.
   `tests/dashboard.tftest.hcl` (2 runs) reads each widget's metrics back from the dashboard's JSON, in Production and Development. Each failed first. Eleven deliberate mistakes were each caught, among them a widget or metric left out, requests averaged, no dimensions, another region, and the database or service fixed to Production's.
