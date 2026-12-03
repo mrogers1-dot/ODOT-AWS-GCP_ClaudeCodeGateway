@@ -1,0 +1,133 @@
+<!--
+Maintainer note. The Markdown preview hides this comment, so copying from the preview
+leaves it out of the email. Copy from the preview, not the raw text, so headings and
+bullets paste into Outlook as formatting.
+Update the "As of" date and every section whenever the README's Status table or
+CHANGELOG.md changes.
+-->
+
+**Subject:** Claude Code Gateway on AWS: status as of December 3, 2026
+
+# Claude Code Gateway on AWS: status update
+
+**As of:** Thursday, December 3, 2026
+**Project lead:** Matt Rogers
+**Built with:** Kiro, an AI coding assistant
+
+## Summary
+
+ODOT's Claude Code gateway was built in Google Cloud, but developers can't use it yet. Claude Code only connects to a gateway at a private network address, and the state network has no private connection to Google Cloud. OIT expects that connection to take months.
+
+I'm moving the gateway to our AWS account, DOT-Web-Internal, which already has a private connection to the state network. The gateway still uses Claude through Google Cloud, so the model provider stays the same.
+
+The plan is done, and all of the infrastructure is written as code and tested. The network, security certificates, load balancers, and DNS names are already live in AWS. The gateway can't be deployed until DOT Netops fixes outbound internet access for our network and the GCP team finishes the Google side of the setup.
+
+I've done this work with Kiro, an AI coding assistant. The last section describes what Kiro did.
+
+## What's done
+
+### Planning (November 9 to 23)
+
+- Wrote and reviewed the requirements, a design with 11 recorded decisions, and a 21-task build plan. Every requirement is written so it can be tested, and an automated check confirms each one has a task.
+- Surveyed the AWS account and the shared state network without changing anything. The survey answered most of our network questions, so we didn't have to wait on other teams for them.
+- Drew the network diagram.
+- Recorded these decisions:
+  - There are two environments: Production for all developers, and Development for the platform team and testers.
+  - Production must be restored within 1 hour after a failure.
+  - No log stores prompt or response content.
+  - Requests are processed in the US only, and only Claude 4.7 and later models are offered.
+  - Amazon Bedrock is the backup if Google Cloud fails, and a single setting turns it off.
+
+### Built in AWS (November 23 to December 3)
+
+- **November 23:** Turned on AWS outbound identity federation. This lets the gateway prove its identity to Google Cloud with short-lived tokens, so no Google keys are stored anywhere.
+- **November 24:** Built the shared foundation: storage for the infrastructure's state, and container image repositories with vulnerability scanning.
+- **November 24:** Built our own private network across two Availability Zones (separate AWS data centers) and connected it to DOT Netops' shared network hub (the Transit Gateway).
+- **November 27:** Built and published the token-refresher image, a small helper container that keeps the gateway's Google credentials current. Its vulnerability scan found nothing.
+- **December 3:** Created both environments' security certificates and the load balancers developers will connect to. AWS renews the certificates automatically.
+- **December 3:** Created the DNS records. `claude-gateway.internal.dot.state.oh.us` and `claude-gateway-dev.internal.dot.state.oh.us` now resolve on the state network, and HTTPS to both works from a state workstation. Both return "503 Service Unavailable" until the gateway itself is deployed behind them.
+
+### Written and tested, ready to deploy
+
+- All the other resources each environment needs, written as Terraform code: the PostgreSQL database, the container service with autoscaling, encryption keys, secret storage, permissions, alarms with email alerts, and a dashboard. Production and Development use the same code and differ only in name and size.
+- A promotion script that keeps any image with Critical or High vulnerabilities out of Production.
+- A network check that tests the whole network path and reports which part of the Netops request is still missing. This check found the current blocker.
+- Handoff documents for the GCP team, the identity provider administrators, DOT Netops, and DNS. Each one has the exact values and steps that team needs.
+
+### Quality and record keeping
+
+- About 290 automated tests: 112 Terraform tests and 176 PowerShell checks. They run on a laptop without AWS access, after every change.
+- Every test was written to fail first. Each one was then checked against deliberate mistakes to prove it catches them.
+- Every Terraform change to AWS was applied only after its plan was reviewed.
+- A dated changelog records every change and decision.
+
+## What I'm working on now
+
+- Following up with DOT Netops on internet access for our network, with test results that show where the traffic stops. See Blockers.
+- Moving the network check's shared code into a reusable module, so the Development and Production verification scripts can use it.
+- Watching a possible AWS issue. Both load balancers are set up for two Availability Zones, but AWS has placed each one in only one zone so far. I'll check again once the gateway runs in Development, and open an AWS Support case if it hasn't changed, because Production must survive the loss of a zone.
+
+## Blockers
+
+### 1. DOT Netops: outbound internet access for our network
+
+- **Waiting since:** November 24, 2026 (request sent).
+- **Done so far:** Netops connected our network to the state network. Developer traffic reaches our load balancers and gets answers.
+- **Still broken:** When our servers send traffic to the internet, nothing comes back. Tests on December 1 and 3 confirmed this.
+- **Impact:** Our containers can't download their images or reach Google Cloud, so the gateway can't start in either environment.
+- **What we need from Netops:** Confirmation that our network's internet route points to their shared services network, and that their firewall allows our address block out on HTTPS (port 443).
+
+### 2. GCP team (Luke): Google Cloud setup and the GCP build's files
+
+- **What we need:**
+  - The Google side of the keyless sign-in from AWS (Workload Identity Federation).
+  - Confirmation that no Google organization policy or security perimeter blocks that sign-in.
+  - Which service accounts the gateway should use.
+  - Which Claude models are enabled.
+  - The GCP build's files: gateway configuration, Dockerfile, Claude Code version, and sign-in settings.
+- **Impact:** Without these, the gateway can't call Claude and its image can't be built. This blocks deployment of both environments.
+- **Status:** The request document is written and ready to send.
+
+### 3. Identity provider administrators: a Development sign-in registration
+
+- **What we need:** A second sign-in (OIDC) registration for the Development hostname, limited to testers.
+- **Impact:** Blocks sign-in testing in Development.
+- **Status:** The request document is written and ready to send.
+
+## What happens after the blockers clear
+
+1. Build the gateway image from the GCP build's Dockerfile.
+2. Prove in Development that the gateway can sign in to Google Cloud from AWS.
+3. Deploy Development. Then test sign-in, models, long responses, access control, rollback, alerts, and the Bedrock backup.
+4. Write the developer setup guide and the operations runbook.
+5. Deploy Production. Then run resilience tests (losing a server, a zone, or the primary database) and a restore drill.
+6. Work through the go-live checklist, then review after two weeks of use.
+
+No go-live date is set yet. It depends on when the blockers clear.
+
+## Cost
+
+- **Today:** About $36 a month in AWS, mostly for the two idle load balancers.
+- **Once both environments run:** About $275 to $293 a month in AWS. Claude usage is billed separately through Google Cloud, as it would have been for the GCP build.
+
+## Security, in brief
+
+- Only the state network can reach the gateway. It isn't reachable from the internet.
+- No Google keys are stored. AWS issues short-lived tokens that Google trusts.
+- No prompt or response content goes into any log.
+- Requests are processed only in the US, on both Google Cloud and the Bedrock backup.
+- Each environment encrypts its data with its own key, which we control.
+- Container images are scanned continuously. Critical and High findings send an alert and block promotion to Production.
+
+## How Kiro is being used
+
+Kiro is an AI coding assistant that runs in my editor. On this project, I set the direction, made the decisions, reviewed the work, and ran each change against AWS. Kiro did the research, drafted the documents, and wrote the code and tests. Specifically, Kiro:
+
+- Turned the original request, together with Anthropic's, AWS's, and Google's documentation, into the requirements, design, and build plan, and kept them current as the build settled details.
+- Wrote about 2,300 lines of Terraform in 40 files, the scripts, and the roughly 290 tests, writing each test before the code it checks.
+- Surveyed the AWS account and the shared network without changing anything, which answered most of the Netops questions without a meeting.
+- Wrote the handoff documents for the other teams. Tests check their values against the project's settings, so the documents can't drift out of date.
+- Diagnosed the current network blocker from AWS network logs. As a result, the Netops request names the exact missing piece.
+- Kept the README and changelog up to date with every change.
+
+The first requirements draft is dated November 9, and the AWS build started on November 23.

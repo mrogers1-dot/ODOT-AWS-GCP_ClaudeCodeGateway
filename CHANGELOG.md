@@ -8,6 +8,7 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 ### Added
 
+- `docs/status-report.md`, a plain-language status report for management that can be pasted into an email. It covers what's done, what's in progress, the blockers, the remaining steps, cost, security, and how Kiro is used. Update it whenever the README's Status table changes.
 - `docs/handoff-dns.md`, the four DNS records, all CNAMEs, with step-by-step instructions for Matt, who creates them. `dot.state.oh.us` has two copies: an internal one on the AD DNS servers, such as DOTADS06, and a public one on NS11 and NS12 (`ns1.dot.state.oh.us` and `ns12.dot.state.oh.us`). Neither has an `internal` subdomain yet.
   - The two certificate validation records go on NS11, because ACM checks them from the internet. The document covers the folders to create (`internal`, then the hostname's first label), DNS Manager and PowerShell steps, how to make sure NS12 has the record, a check through Google's public DNS over HTTPS (the workstation's direct queries to NS11 time out), and ACM's status. They're kept permanently.
   - The two hostname CNAMEs go on DOTADS06, to each load balancer's `alb_dns_name`, with an `nslookup` check and no AAAA record. They aren't published publicly.

@@ -83,6 +83,7 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   ├── handoff-netops.md              DOT Netops routing request N3, with its status
 │   ├── handoff-dns.md                 The four DNS records, with step-by-step instructions and checks
 │   ├── handoffs.tests.ps1             Checks each handoff against the settings file and the requirements
+│   ├── status-report.md               Plain-language status for management, ready to paste into an email
 │   ├── developer-setup.md             Developer setup (task 16; not written yet)
 │   └── runbook.md                     Operations runbook (task 16; not written yet)
 ├── verify/
