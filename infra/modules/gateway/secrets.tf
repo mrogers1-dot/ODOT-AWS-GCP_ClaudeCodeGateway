@@ -12,20 +12,26 @@ resource "aws_secretsmanager_secret" "this" {
   tags = { Name = "${local.name}/${each.key}" }
 }
 
-# The key that signs the gateway's sessions. Ephemeral, so it never enters Terraform state,
-# and written with secret_string_wo. 48 letters and digits is about 285 bits, more than the
-# 32 bytes Requirement 7.1 asks for. No punctuation, for the same reason as the database
-# password (rds.tf).
+# The keys that sign and verify the gateway's sessions: current signs, and either one
+# verifies (gateway.yaml lists both). Ephemeral, so they never enter Terraform state, and
+# written with secret_string_wo. 48 letters and digits is about 285 bits, more than the 32
+# bytes Requirement 7.1 asks for. No punctuation, for the same reason as the database
+# password (rds.tf). Two different values, so the gateway never gets the same key twice;
+# until the first rotation, previous signs nothing.
 ephemeral "random_password" "jwt" {
+  for_each = toset(["current", "previous"])
+
   length  = 48
   special = false
 }
 
-# Terraform writes the first value only, so the version stays 1. The runbook rotates the
-# secret by hand: it prepends the new value, waits session.ttl_hours, and drops the old one.
+# The secret holds {"current": ..., "previous": ...}, and the task definition injects each
+# key on its own (ecs.tf). Terraform writes the first value only, so the version stays 1.
+# The runbook rotates the key by hand (Requirement 7.5): it adds the new key as previous,
+# swaps the two, waits session.ttl_hours, and replaces the old key in previous.
 resource "aws_secretsmanager_secret_version" "jwt" {
   secret_id                = aws_secretsmanager_secret.this["jwt-secret"].id
-  secret_string_wo         = ephemeral.random_password.jwt.result
+  secret_string_wo         = jsonencode({ for name, key in ephemeral.random_password.jwt : name => key.result })
   secret_string_wo_version = 1
 }
 

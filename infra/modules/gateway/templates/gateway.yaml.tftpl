@@ -25,7 +25,11 @@ oidc:
 %{ endfor ~}
 
 session:
-  jwt_secret: "$${GATEWAY_JWT_SECRET}"
+  # Requirement 7.5: the gateway signs with the first key and accepts either, so the
+  # runbook rotates the key without signing anyone out.
+  jwt_secret:
+    - "$${GATEWAY_JWT_SECRET}"
+    - "$${GATEWAY_JWT_SECRET_PREVIOUS}"
   # Requirement 6.6: a developer removed from the IdP loses access within the hour.
   ttl_hours: ${session_ttl_hours}
 

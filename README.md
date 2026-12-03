@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). The confirmed environment facts are updated as the build confirms them, most recently December 3, 2026. Open questions remain with the GCP team (G1–G4, G8, G9) and DOT Netops (N3) |
 | Design | Drafted (November 23, 2026), and updated as the build settles details |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
+| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed), and task 16 (the developer setup guide and the runbook, written December 3, 2026; the one-time database password rotation in Development waits for Development's deployment). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
 | Production go-live | Not scheduled |
 
 Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -84,8 +84,9 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   ├── handoff-dns.md                 The four DNS records, with step-by-step instructions and checks
 │   ├── handoffs.tests.ps1             Checks each handoff against the settings file and the requirements
 │   ├── status-report.md               Plain-language status for management, ready to paste into an email
-│   ├── developer-setup.md             Developer setup (task 16; not written yet)
-│   └── runbook.md                     Operations runbook (task 16; not written yet)
+│   ├── developer-setup.md             Developer setup: managed settings files, certificate fingerprints, proxies, Netskope
+│   ├── runbook.md                     Operations runbook: releases, rotation, scaling, recovery, rebuild, teardown
+│   └── docs.tests.ps1                 Checks the setup guide and runbook against the settings file and the code
 ├── verify/
 │   ├── Verify.psm1                    What every verify/ script shares: PASS and FAIL results, AWS calls, address ranges
 │   ├── network-check.ps1              The network check, verification step 1 (task 12)
@@ -108,7 +109,7 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
     └── export-pdf.ps1                 Regenerates the PDF and PNG
 ```
 
-The files under `infra/`, `images/`, and `docs/` follow the design's layout. Still empty: `images/gateway/` (task 8) and `docs/developer-setup.md` and `docs/runbook.md` (task 16).
+The files under `infra/`, `images/`, and `docs/` follow the design's layout. Still empty: `images/gateway/` (task 8).
 
 ## Key decisions
 

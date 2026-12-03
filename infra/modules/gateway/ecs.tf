@@ -206,9 +206,12 @@ locals {
       { name = "GOOGLE_APPLICATION_CREDENTIALS", value = "/run/gcp/credentials.json" },
     ]
     # Requirement 7.1. Taken from the secret versions Terraform writes, so no task starts
-    # before they have values. The OIDC client secret's value is set by the operator.
+    # before they have values. The OIDC client secret's value is set by the operator. The
+    # JWT secret holds JSON, and each of its two keys is injected on its own, so
+    # gateway.yaml can list both (Requirement 7.5).
     secrets = [
-      { name = "GATEWAY_JWT_SECRET", valueFrom = aws_secretsmanager_secret_version.jwt.secret_arn },
+      { name = "GATEWAY_JWT_SECRET", valueFrom = "${aws_secretsmanager_secret_version.jwt.secret_arn}:current::" },
+      { name = "GATEWAY_JWT_SECRET_PREVIOUS", valueFrom = "${aws_secretsmanager_secret_version.jwt.secret_arn}:previous::" },
       { name = "OIDC_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.this["oidc-client-secret"].arn },
       { name = "GATEWAY_DB_PASSWORD", valueFrom = aws_secretsmanager_secret_version.db_password.secret_arn },
     ]

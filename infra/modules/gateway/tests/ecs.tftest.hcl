@@ -231,12 +231,15 @@ run "gateway" {
   }
   assert {
     # Requirement 7.1: from Secrets Manager, through the task definition.
+    # The JWT secret holds JSON with the current and previous keys, and ECS injects each
+    # key on its own (Requirement 7.5; design: Secrets).
     condition = { for s in { for c in jsondecode(aws_ecs_task_definition.this.container_definitions) : c.name => c }["gateway"].secrets : s.name => s.valueFrom } == {
-      GATEWAY_JWT_SECRET  = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/jwt-secret-AAAAAA"
-      OIDC_CLIENT_SECRET  = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/oidc-client-secret-BBBBBB"
-      GATEWAY_DB_PASSWORD = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/db-password-CCCCCC"
+      GATEWAY_JWT_SECRET          = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/jwt-secret-AAAAAA:current::"
+      GATEWAY_JWT_SECRET_PREVIOUS = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/jwt-secret-AAAAAA:previous::"
+      OIDC_CLIENT_SECRET          = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/oidc-client-secret-BBBBBB"
+      GATEWAY_DB_PASSWORD         = "arn:aws:secretsmanager:us-east-2:577881328002:secret:claude-gateway-prod/db-password-CCCCCC"
     }
-    error_message = "gateway must get the three secrets from the environment's secrets."
+    error_message = "gateway must get the JWT secret's current and previous keys, and the other two secrets, from the environment's secrets."
   }
   assert {
     # The only container with secrets.

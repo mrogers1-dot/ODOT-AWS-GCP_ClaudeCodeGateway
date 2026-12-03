@@ -421,7 +421,7 @@ How the token refresher affects the task depends on the Bedrock fallback (Requir
 Gateway container settings:
 
 - Environment: `CLAUDE_CONFIG_DIR=/tmp/.claude`, `HOME=/tmp`, `NODE_EXTRA_CA_CERTS=/etc/claude/rds-global-bundle.pem`, `GOOGLE_APPLICATION_CREDENTIALS=/run/gcp/credentials.json`
-- Secrets: `GATEWAY_JWT_SECRET`, `OIDC_CLIENT_SECRET`, `GATEWAY_DB_PASSWORD`
+- Secrets: `GATEWAY_JWT_SECRET` and `GATEWAY_JWT_SECRET_PREVIOUS` (the `current` and `previous` keys of the JWT secret), `OIDC_CLIENT_SECRET`, `GATEWAY_DB_PASSWORD`
 - `readonlyRootFilesystem = true`, non-root `user`, `stopTimeout = 30`
 - Entry point `claude`, named in the task definition so it doesn't depend on the image's, and command `gateway --config /run/gateway/gateway.yaml`
 - Logs: `awslogs` driver to `/ecs/claude-gateway-<env>`, stream prefixes `gateway` and `token-refresher`, by image, so `config-init` logs under `token-refresher`
@@ -495,7 +495,9 @@ oidc:
   # default applies; the default scopes include offline_access
 
 session:
-  jwt_secret: $${GATEWAY_JWT_SECRET}
+  jwt_secret:                         # Requirement 7.5: the first signs, either verifies, so the key rotates without signing anyone out
+    - $${GATEWAY_JWT_SECRET}
+    - $${GATEWAY_JWT_SECRET_PREVIOUS}
   ttl_hours: 1                        # Requirement 6.6: removed users lose access within an hour
 
 store:
@@ -591,8 +593,8 @@ The module checks this budget before it plans the database. PostgreSQL's default
 
 | Secret | Value source | Rotation |
 | - | - | - |
-| `claude-gateway-<env>/jwt-secret` | Ephemeral `random_password` (48 letters and digits, about 285 bits, for the same reason as the database password), written once with `secret_string_wo` at version 1 | Runbook: prepend the new value as an array entry, wait `ttl_hours`, drop the old one |
-| `claude-gateway-<env>/oidc-client-secret` | Created empty by Terraform. The operator sets it with `aws secretsmanager put-secret-value --secret-string file://…` | When the IdP secret is rotated |
+| `claude-gateway-<env>/jwt-secret` | JSON with two keys, `current` and `previous`, each a separate ephemeral `random_password` (48 letters and digits, about 285 bits, for the same reason as the database password), written once with `secret_string_wo` at version 1. The task definition injects each key on its own, as `GATEWAY_JWT_SECRET` and `GATEWAY_JWT_SECRET_PREVIOUS`, and `gateway.yaml` lists them in that order: the gateway signs with the first and accepts either. Until the first rotation, `previous` signs nothing | Runbook: add the new key as `previous`, swap the two, wait `ttl_hours`, replace the old key in `previous`. A new deployment follows each change |
+| `claude-gateway-<env>/oidc-client-secret` | Created empty by Terraform. The operator types it at a hidden prompt and sets it with `aws secretsmanager put-secret-value`, so it's never saved to a file (runbook: OIDC client secret) | When the IdP secret is rotated |
 | `claude-gateway-<env>/db-password` | Same ephemeral value and version as the RDS `password_wo`, written after the instance, so a failed database apply can't leave the secret with a password the database never had | Runbook: bump the version, apply, force a new deployment |
 
 All three use the environment's KMS key and a 7-day recovery window. Each environment generates its own values, so no secret is shared. Terraform state holds only ARNs.
@@ -928,8 +930,8 @@ Netops replies when routing is done; the network check in [Verification](#verifi
 ### Developers (`docs/developer-setup.md`)
 
 - Claude Code v2.1.195 or later. v2.1.295 or later to use user-level settings.
-- Managed settings (MDM) or `~/.claude/settings.json`: `forceLoginMethod: "gateway"`, `forceLoginGatewayUrl: "https://claude-gateway.internal.dot.state.oh.us"`, and `parentSettingsBehavior: "merge"` (managed settings only).
-- Testers set `forceLoginGatewayUrl` to the Development URL instead, in their user settings only. MDM always points at Production.
+- A managed settings file, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, with `forceLoginMethod: "gateway"`, `forceLoginGatewayUrl: "https://claude-gateway.internal.dot.state.oh.us"`, and `parentSettingsBehavior: "merge"`. How ODOT delivers it isn't decided. A file is the plan, because any tool ODOT uses can place it and developers can't change it without admin rights. If ODOT later uses a registry policy (`HKLM\SOFTWARE\Policies\ClaudeCode`) instead, the same JSON goes there, and a machine never gets both, because Claude Code then ignores the file's login keys.
+- Testers' machines get their own managed settings file, with the Development URL. Claude Code ignores a gateway URL in user settings on any machine with managed settings, so testers can't switch to Development in their own settings while Production's file is on the machine. A machine with no managed settings can set the two `forceLogin` keys in `~/.claude/settings.json` instead, with Claude Code v2.1.295 or later.
 - The published SHA-256 certificate fingerprint for each environment, to compare at the first-connect prompt.
 - If the machine uses an HTTPS proxy, add both hostnames to `NO_PROXY`, so certificate pin checks aren't skipped.
 - State machines run Netskope, which re-signs internet HTTPS with `ca.stateofohio.goskope.com`. In testing it left the internal Netops ALB's own certificate alone, so no exception is expected for the gateway. If verification step 5 shows a Netskope certificate on either gateway hostname, ask the Netskope administrators for a do-not-decrypt exception for both. Otherwise the trust prompt shows Netskope's certificate, and sign-in can fail with a certificate-mismatch error.

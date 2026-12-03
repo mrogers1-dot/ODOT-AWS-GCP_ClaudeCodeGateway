@@ -12,16 +12,20 @@ BeforeAll {
 }
 
 Describe 'infra/modules/gateway secrets' {
-  It 'writes the JWT secret only through secret_string_wo, from an ephemeral random_password' {
-    # Requirement 7.3: the value never enters Terraform state.
+  It 'writes the JWT secret only through secret_string_wo, as JSON with a current and a previous key' {
+    # Requirement 7.3: the value never enters Terraform state. Requirement 7.5: the task
+    # definition injects each key on its own, and gateway.yaml lists both, so the runbook
+    # can rotate the key without signing anyone out.
     $jwt.Count | Should -Be 1
     $jwt[0] | Should -Match '(?m)^\s*secret_id\s*=\s*aws_secretsmanager_secret\.this\["jwt-secret"\]\.id\s*$'
-    $jwt[0] | Should -Match '(?m)^\s*secret_string_wo\s*=\s*ephemeral\.random_password\.jwt\.result\s*$'
+    $jwt[0] | Should -Match '(?m)^\s*secret_string_wo\s*=\s*jsonencode\(\{\s*for\s+(\w+)\s*,\s*(\w+)\s+in\s+ephemeral\.random_password\.jwt\s*:\s*\1\s*=>\s*\2\.result\s*\}\)\s*$'
   }
 
-  It 'generates the JWT secret as an ephemeral value of 48 letters and digits' {
+  It 'generates the current and previous JWT keys as separate ephemeral values of 48 letters and digits' {
+    # Two different values, so the gateway never gets the same key twice.
     $generator = @(Get-TerraformBlock $code 'ephemeral\s+"random_password"\s+"jwt"')
     $generator.Count | Should -Be 1
+    $generator[0] | Should -Match '(?m)^\s*for_each\s*=\s*toset\(\[\s*"current"\s*,\s*"previous"\s*\]\)\s*$'
     # 48 × log2(62) is about 285 bits, more than the 32 bytes Requirement 7.1 asks for.
     $generator[0] | Should -Match '(?m)^\s*length\s*=\s*48\s*$'
     $generator[0] | Should -Match '(?m)^\s*special\s*=\s*false\s*$' -Because 'gateway.yaml gets the secret from an environment variable, where punctuation could need quoting'

@@ -78,9 +78,13 @@ run "sign_in" {
     error_message = "oidc must have the issuer, Production's client ID, the client secret as a reference, and the GCP build's scopes, domains, groups claim, and userinfo setting."
   }
   assert {
-    # Requirement 6.6.
-    condition     = yamldecode(local.gateway_yaml).session == { jwt_secret = "$${GATEWAY_JWT_SECRET}", ttl_hours = 1 }
-    error_message = "session must take the JWT secret as a reference and last 1 hour."
+    # Requirement 6.6. Requirement 7.5: two keys, because the gateway signs with the first
+    # and verifies with both, so the runbook can rotate the key without signing anyone out.
+    condition = yamldecode(local.gateway_yaml).session == {
+      jwt_secret = ["$${GATEWAY_JWT_SECRET}", "$${GATEWAY_JWT_SECRET_PREVIOUS}"]
+      ttl_hours  = 1
+    }
+    error_message = "session must take the current and previous JWT secrets as references, in that order, and last 1 hour."
   }
 }
 
