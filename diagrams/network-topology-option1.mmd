@@ -1,30 +1,30 @@
 flowchart TB
   INET["Internet<br/>Vertex AI, Google STS, IdP, AWS APIs"]
-
+  PDNS["Public DNS for dot.state.oh.us, NS11 and NS12<br/>certificate validation CNAMEs only<br/>the hostnames aren't published"]
   subgraph STATE["State network: 10.0.0.0/8, 192.168.0.0/16"]
-    LAP["Developer laptops"]
+    LAP["Developer laptops<br/>the load balancers see them as 10.226.90.193"]
+    SDNS["State DNS, internal copy (DOTADS06 and other DCs)<br/>claude-gateway.internal and claude-gateway-dev.internal<br/>CNAMEs to the load balancers"]
   end
-
   subgraph NETOPS["DOT Netops account 767397785173"]
     SSV["Shared services VPC<br/>internet egress"]
-    TGW["Transit Gateway tgw-06ff2337c6cc6fb3e<br/>Netops associates our attachment<br/>and propagates 10.231.230.0/23 (N3)"]
+    TGW["Transit Gateway tgw-06ff2337c6cc6fb3e<br/>our attachment associated with<br/>tgw-rtb-034b936460031dc3e (N3 item 1)"]
     DNSR["Shared DNS rules and Profile netops-dns<br/>dot.state.oh.us forwarded to state DNS<br/>10.16.9.13, 10.16.1.17"]
   end
-
   subgraph ACCT["DOT-Web-Internal 577881328002, us-east-2"]
     subgraph VPC["VPC claude-gateway 10.231.230.0/23 · AZ1 use2-az1 = 10.231.230.0/24 · AZ2 use2-az2 = 10.231.231.0/24"]
       TGWS["TGW attachment subnets<br/>10.231.230.224/28 · 10.231.231.224/28<br/>local routes only"]
-      ALBS["Load balancer subnets<br/>10.231.230.128/26 · 10.231.231.128/26<br/>prod ALB, dev ALB<br/>route: state network to TGW"]
-      APPS["App subnets<br/>10.231.230.0/25 · 10.231.231.0/25<br/>prod tasks, dev tasks<br/>route: 0.0.0.0/0 to TGW"]
-      DATA["Data subnets<br/>10.231.230.192/27 · 10.231.231.192/27<br/>prod RDS primary + standby, dev RDS<br/>local routes only"]
+      ALBS["Load balancer subnets<br/>10.231.230.128/26 · 10.231.231.128/26<br/>claude-gateway-prod-alb, claude-gateway-dev-alb<br/>nodes in us-east-2a only so far<br/>route: state network to TGW"]
+      APPS["App subnets<br/>10.231.230.0/25 · 10.231.231.0/25<br/>prod tasks, dev tasks (not deployed yet)<br/>route: 0.0.0.0/0 to TGW"]
+      DATA["Data subnets<br/>10.231.230.192/27 · 10.231.231.192/27<br/>prod RDS primary + standby, dev RDS<br/>(not created yet) · local routes only"]
       S3E["S3 gateway endpoint<br/>free, ECR image layers only"]
     end
+    ACM["ACM certificates, one per hostname<br/>attached to each load balancer<br/>renewed by ACM"]
     FL["VPC flow logs<br/>CloudWatch, 30 days"]
   end
-
   INET <-.-> SSV
+  LAP -. "DNS lookup" .-> SDNS
   LAP -- "HTTPS 443" --> TGW
-  SSV <-. "0.0.0.0/0" .-> TGW
+  SSV <-. "0.0.0.0/0, no replies yet (N3 item 3)" .-> TGW
   TGW <-- "all traffic in and out" --> TGWS
   TGWS -- "local route" --> ALBS
   ALBS -- "8080" --> APPS
@@ -33,3 +33,5 @@ flowchart TB
   APPS --> S3E
   APPS -.-> FL
   DNSR -. "DNS lookups" .- APPS
+  ACM -. "attached" .-> ALBS
+  ACM -. "validated by" .-> PDNS

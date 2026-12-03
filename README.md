@@ -8,13 +8,25 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 
 | Phase | Status |
 | - | - |
-| Requirements | Drafted and reviewed (November 23, 2026). Open questions remain with the GCP team, DOT Netops, and the project owner |
-| Design | Drafted |
+| Requirements | Drafted and reviewed (November 23, 2026). The confirmed environment facts are updated as the build confirms them, most recently December 3, 2026. Open questions remain with the GCP team (G1–G4, G8, G9) and DOT Netops (N3) |
+| Design | Drafted (November 23, 2026), and updated as the build settles details |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | Started (November 23, 2026). Task 1 is done: the folder layout, with empty files, and the test runner `test.ps1`. Task 2's handoffs were written on November 24, 2026, [`docs/handoff-gcp.md`](docs/handoff-gcp.md) and [`docs/handoff-idp.md`](docs/handoff-idp.md), and wait to be sent. Task 4, the bootstrap stack (`infra/bootstrap`), was applied on November 24, 2026: the state bucket, both ECR repositories, and Inspector scanning exist, the outbound federation setting is imported, and the stack's state is in the bucket. Task 5, the network stack (`infra/network`), was applied on November 24, 2026: the VPC `vpc-0ddd1300bbf50e43d` and the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f` exist, and the attachment waits for DOT Netops to associate and propagate it. Task 6's request to them, [`docs/handoff-netops.md`](docs/handoff-netops.md), was sent on November 24, 2026. Task 7's token-refresher image (`images/token-refresher`) was built and pushed on November 27, 2026 as `claude-gateway-token-refresher:2.41.1-20261127-1`, and Inspector scanned it with no findings. Task 9's promotion script, `images/promote.ps1`, was written on November 30, 2026, and is first run for Production (task 18). Task 12's network check, `verify/network-check.ps1`, was written on December 1, 2026, and runs once DOT Netops finishes N3. The DNS records, [`docs/handoff-dns.md`](docs/handoff-dns.md), were written on December 3, 2026, and both certificates were issued the same day. Both load balancers were created early, so each certificate is attached and each hostname CNAME can be created on DOTADS06 |
+| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
 | Production go-live | Not scheduled |
 
 Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+
+### What exists in AWS
+
+| Stack | Resources | Applied |
+| - | - | - |
+| `infra/bootstrap` | The state bucket `claude-gateway-tfstate-577881328002`, the ECR repositories `claude-gateway` (empty until task 8) and `claude-gateway-token-refresher`, Inspector scanning of both, and the outbound identity federation setting | November 24, 2026 |
+| `infra/network` | The VPC `claude-gateway` (`vpc-0ddd1300bbf50e43d`), its 8 subnets and 4 route tables, the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f`, the S3 gateway endpoint, the Resolver rule and Route 53 Profile associations, and flow logs | November 24, 2026 |
+| `infra/envs/dev`, in part | The network check's resources: the KMS key, log group, 3 security groups, the tasks' HTTPS egress rule, the execution role and its policy, the ECS cluster, and 3 secrets, still empty. The certificate, and the load balancer `claude-gateway-dev-alb` with its HTTPS listener, target group, security group rule, and access log bucket | December 1 and 3, 2026 |
+| `infra/envs/prod`, in part | The certificate, and the load balancer `claude-gateway-prod-alb` with its HTTPS listener, target group, security group and its rule, and access log bucket | December 3, 2026 |
+| Images | `claude-gateway-token-refresher:2.41.1-20261127-1`, with no Inspector findings | November 27, 2026 |
+
+Not built yet: the gateway image, the databases, the task roles, the task definitions and ECS services, autoscaling, the alarms, alert topics, and dashboards. Each load balancer answers `503` until its environment's full apply adds the gateway tasks. What exists costs about $36 a month, mostly the two idle load balancers.
 
 ## Architecture at a glance
 
@@ -28,13 +40,14 @@ Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGE
 | Environments | Production: `claude-gateway.internal.dot.state.oh.us`, for all developers<br>Development: `claude-gateway-dev.internal.dot.state.oh.us`, for the platform team and testers |
 | Network | A new VPC, `claude-gateway` (`10.231.230.0/23`, two Availability Zones), attached to the Netops Transit Gateway `tgw-06ff2337c6cc6fb3e`. Internet traffic goes through the Netops shared services VPC |
 | Entry point | One internal Application Load Balancer per environment, HTTPS with an ACM certificate, reachable only from the state network |
+| DNS | Each hostname is a CNAME to its load balancer in the internal copy of `dot.state.oh.us`. Only the certificate validation records are in the public copy (see [`docs/handoff-dns.md`](docs/handoff-dns.md)) |
 | Compute | ECS on Fargate. Production runs 2–4 tasks, Development 1–2 |
 | Database | RDS for PostgreSQL 18. Production `db.t4g.small` Multi-AZ, Development `db.t4g.micro` |
 | Model provider | Claude on Vertex AI, through the `us` multi-region endpoint. The gateway authenticates with AWS-signed tokens through Google Workload Identity Federation, so there are no service account keys. Amazon Bedrock in this account is a fallback when Vertex AI fails, and `bedrock.enabled` in the settings file turns it off |
 | Developer sign-in | The state OIDC identity provider. Sessions last 1 hour and renew silently |
 | Alerts | Email to `matthew.rogers@dot.ohio.gov` for critical and warning alerts in both environments (see [Alerts](#alerts)) |
 | Infrastructure as code | Terraform |
-| Estimated cost | About $275–293 per month for both environments and the shared network (Vertex AI usage is billed in GCP) |
+| Estimated cost | About $275–293 per month for both environments and the shared network once both are deployed (Vertex AI usage is billed in GCP). About $36 a month today |
 
 ## Repository layout
 
@@ -51,16 +64,32 @@ Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGE
 │   ├── validate.ps1                   Checks settings.yaml and lists values still pending
 │   ├── validate.tests.ps1             Tests for validate.ps1
 │   └── validate/main.tf               The Terraform checks validate.ps1 runs
-├── infra/                             Terraform: bootstrap, network, the gateway module, envs/dev, envs/prod
+├── infra/                             Terraform
+│   ├── bootstrap/                     State bucket, ECR repositories, Inspector scanning, federation setting (applied)
+│   ├── network/                       The shared VPC and its Transit Gateway attachment (applied)
+│   ├── modules/gateway/               One environment's resources, with its tests
+│   ├── envs/dev/, envs/prod/          Each environment's root, which differ only in its name and state key (partly applied)
 │   └── tests/                         Checks across every stack (forbidden resources), shared Pester helpers, and test.ps1's Terraform test runner
 ├── .gitattributes                     Keeps shell scripts LF, which the Linux images need
 ├── images/                            Container builds and the promotion script
 │   ├── ImageTags.psm1                 Numbers image tags for the build and promotion scripts
 │   ├── promote.ps1                    Checks a tested digest's Inspector scan and findings, then adds a prod-* tag
 │   ├── Findings.psm1                  promote.ps1's finding check and the CHANGELOG.md exception format
+│   ├── gateway/                       The gateway image (task 8; empty until the GCP build's Dockerfile arrives, G8)
 │   └── token-refresher/               The token-refresher image, its build.ps1, and its tests
-├── docs/                              Handoffs to other teams, developer setup, runbook
-├── verify/                            Scripted verification checks
+├── docs/
+│   ├── handoff-gcp.md                 Questions and setup steps for Luke and the GCP team
+│   ├── handoff-idp.md                 Requests for the IdP administrators
+│   ├── handoff-netops.md              DOT Netops routing request N3, with its status
+│   ├── handoff-dns.md                 The four DNS records, with step-by-step instructions and checks
+│   ├── handoffs.tests.ps1             Checks each handoff against the settings file and the requirements
+│   ├── developer-setup.md             Developer setup (task 16; not written yet)
+│   └── runbook.md                     Operations runbook (task 16; not written yet)
+├── verify/
+│   ├── network-check.ps1              The network check, verification step 1 (task 12)
+│   ├── network-check.sh               What the network check's one-off tasks run
+│   ├── NetworkCheck.psm1              The network check's logic that needs no AWS call
+│   └── *.tests.ps1                    Their tests
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
 │   ├── design.md                      Design, decisions D1–D11, costs, risks, verification
@@ -75,7 +104,7 @@ Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGE
     └── export-pdf.ps1                 Regenerates the PDF and PNG
 ```
 
-The files under `infra/`, `images/`, and `docs/` follow the design's Terraform layout. Most are still empty; the tasks fill them in.
+The files under `infra/`, `images/`, and `docs/` follow the design's layout. Still empty: `images/gateway/` (task 8) and `docs/developer-setup.md` and `docs/runbook.md` (task 16).
 
 ## Key decisions
 
@@ -111,9 +140,9 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | Owner | Items |
 | - | - |
 | GCP team (with Luke) | G1–G4, G8, and G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation, and G7 by assuming Google's published default quotas |
-| DOT Netops | N3: one request, [`docs/handoff-netops.md`](docs/handoff-netops.md), sent on November 24, 2026 and waiting for a reply: associate and propagate the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f`, and confirm the default route and state firewalls. The other Netops questions were answered from the RAM share and network tests |
-| Project owner | None. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
-| Requirements review | Complete. Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
+| DOT Netops | N3: one request, [`docs/handoff-netops.md`](docs/handoff-netops.md), sent on November 24, 2026, with a status section dated December 3, 2026. Done: the attachment is associated (item 1), and the state network reaches the us-east-2a load balancer subnet and gets replies (items 2 and 4 there). Still open: internet egress from the app subnets, which gets no replies from public addresses (item 3), and the source address translation to `10.226.90.193` that the load balancers see. The other Netops questions were answered from the RAM share and network tests |
+| Project owner | Send the GCP and IdP handoffs (task 2), which aren't recorded as sent. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
+| AWS | Both load balancers are enabled in both Availability Zones but have only a us-east-2a node, although AWS documents one per enabled zone. Check again once Development's gateway tasks are registered, and open an AWS Support case if it persists, because Production must survive the loss of one zone | Every acceptance criterion is in EARS form; run `.kiro\specs\claude-gateway-aws\check-ears.ps1` after editing the requirements |
 
 ## Configuration
 
@@ -130,7 +159,7 @@ Check the file after every edit:
 .\config\validate.ps1
 ```
 
-It fails on anything that looks like a secret and on invalid or inconsistent values, such as overlapping subnets, a malformed email address, or Production below 2 tasks. It also lists every value still `null`. On November 23, 2026 it passed, with 22 values pending. It needs Terraform installed and creates nothing in AWS.
+It fails on anything that looks like a secret and on invalid or inconsistent values, such as overlapping subnets, a malformed email address, or Production below 2 tasks. It also lists every value still `null`. On December 3, 2026 it passed, with 24 values pending. It needs Terraform installed and creates nothing in AWS.
 
 ## Alerts
 
@@ -158,7 +187,7 @@ aws sso login --profile dot-web-internal
 aws sts get-caller-identity --profile dot-web-internal
 ```
 
-The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, and for applying the bootstrap and network stacks on November 24, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
+The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, for applying the bootstrap and network stacks on November 24, 2026, and for the targeted applies in both environments on December 1 and 3, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
 
 ### Git on state workstations
 

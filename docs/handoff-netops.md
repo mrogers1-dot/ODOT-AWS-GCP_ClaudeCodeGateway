@@ -4,6 +4,20 @@
 **From:** Matthew Rogers, ODOT (matthew.rogers@dot.ohio.gov)
 **Date:** November 24, 2026
 
+## Status on December 3, 2026
+
+| Item | Status | Evidence |
+| - | - | - |
+| 1. Associate the attachment | Done | The attachment shows an association with `tgw-rtb-034b936460031dc3e` (December 1, 2026) |
+| 2. Propagate `10.231.230.0/23` | Working for the state network and DOT Netops' VPCs | HTTPS from our admin workstation reaches our load balancers and gets their answer. Our test tasks reach `10.231.196.89`, `10.231.196.124`, and `10.231.197.109` on 443, and those answer |
+| 3. Default route to the shared services VPC | **Not working** | On December 1 and 3, 2026 our test tasks (for example `10.231.230.93` and `10.231.231.90`) sent HTTPS to public AWS addresses through the attachment, including our ECR registry at `3.16.115.162`, and got no reply. So they can't pull their image |
+| 4. TCP 443 from the state network | Working to the us-east-2a load balancer subnet | Our load balancers answer HTTPS from the state network. Each has a node only in `10.231.230.128/26` so far, so `10.231.231.128/26` is untested |
+
+Our load balancers see connections from the state network arriving from `10.226.90.193`, not the client's own address, so something on the path translates the source address. We'd like to know whether that's expected.
+
+What we still need: check that the spoke route table sends `0.0.0.0/0` to the shared services VPC, and that the shared services NAT and firewall allow `10.231.230.0/23` out to the internet on TCP 443.
+
+The original request follows, as sent on November 24, 2026.
 ## Background
 
 ODOT's Claude Code gateway is moving from Google Cloud to the ODOT AWS account DOT-Web-Internal (`577881328002`, region `us-east-2`). Developers on the state network reach it over HTTPS, and it reaches the internet through your shared services VPC.
@@ -23,7 +37,7 @@ Please reply by email when it's done, or with any questions. Nothing in this req
 
 | Item | Value |
 | - | - |
-| Attachment | `claude-gateway`, `tgw-attach-0f0dfd97dca1a604f`, state `available`, no route table association yet |
+| Attachment | `claude-gateway`, `tgw-attach-0f0dfd97dca1a604f`, state `available`. When sent: no route table association yet. Since December 1, 2026: associated with `tgw-rtb-034b936460031dc3e` |
 | Account | DOT-Web-Internal, `577881328002` |
 | VPC | `claude-gateway`, `vpc-0ddd1300bbf50e43d`, `10.231.230.0/23` |
 | Attachment subnets | `10.231.230.224/28` (`use2-az1`), `10.231.231.224/28` (`use2-az2`) |
