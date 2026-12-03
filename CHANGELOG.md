@@ -4,6 +4,22 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-12-03
+
+### Added
+
+- `docs/handoff-dns.md`, the four DNS records, all CNAMEs, with step-by-step instructions for Matt, who creates them. `dot.state.oh.us` has two copies: an internal one on the AD DNS servers, such as DOTADS06, and a public one on NS11 and NS12 (`ns1.dot.state.oh.us` and `ns12.dot.state.oh.us`). Neither has an `internal` subdomain yet.
+  - The two certificate validation records go on NS11, because ACM checks them from the internet. The document covers the folders to create (`internal`, then the hostname's first label), DNS Manager and PowerShell steps, how to make sure NS12 has the record, a check through Google's public DNS over HTTPS (the workstation's direct queries to NS11 time out), and ACM's status. They're kept permanently.
+  - The two hostname CNAMEs go on DOTADS06, to each load balancer's `alb_dns_name`, with an `nslookup` check and no AAAA record. They aren't published publicly.
+  - Each certificate can be requested early, with a targeted apply of only `module.gateway.aws_acm_certificate.this`, so its validation record is published before the environment is deployed. A troubleshooting section covers a doubled name, a request that timed out after 72 hours, and an early certificate that expired, since ACM public certificates last 198 days and ACM renews only those attached to a service.
+  Records 3 and 4, the hostname CNAMEs, are filled in when each environment is deployed.
+
+  `docs/handoffs.tests.ps1` now checks that the document names both hostnames, DOTADS06, NS11, NS12, and both Terraform outputs; that the section for NS11 has the validation records and not the load balancer CNAMEs, and the section for DOTADS06 the reverse; and that every name under `internal.dot.state.oh.us` is a hostname or a validation record for one. Each check failed first. Three deliberate mistakes were each caught: a mistyped hostname, the validation records on the internal server, and the hostname CNAMEs on the public server. `infra/modules/gateway/tests/inputs.tftest.hcl` has a new run, `certificate_plans_alone_with_pending_values`, which plans the certificate alone while the GCP and IdP settings are null. It passed at once, pinning what the early request relies on, and a planted precondition on a pending setting made it fail.
+
+### Changed
+
+- Both environments' certificates were requested on December 3, 2026, with a targeted apply of only `module.gateway.aws_acm_certificate.this` in each root, after review of the two plans, each adding one certificate. This was Production's first apply. Both are `PENDING_VALIDATION` until records 1 and 2 are published on NS11, which must happen by December 6, 2026 at 9:57 AM. `docs/handoff-dns.md` now carries both records, their DNS Manager folders and alias names, and the exact PowerShell and check commands, each compared with the `acm_validation_records` outputs. A new check in `docs/handoffs.tests.ps1` fails unless each hostname has exactly one validation record and the two have different values; it failed before the values were filled in, and a leftover example name and a leftover example value were each caught.
+- Tasks 14 and 18 now name `docs/handoff-dns.md` as written. Before each environment's full apply, the operator checks that an early certificate hasn't expired and fills in the document's values table. The design's DNS handoff section describes the two copies of `dot.state.oh.us`.
 ## 2026-12-01
 
 ### Added

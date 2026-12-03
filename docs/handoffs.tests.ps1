@@ -60,7 +60,14 @@ BeforeDiscovery {
     New-Expected 'handoff-netops.md' 'the state network prefix list the load balancer subnets route to the Transit Gateway' $s.netops.state_network_prefix_list_id
     New-Expected 'handoff-netops.md' 'the request' 'N3'
     New-Expected 'handoff-netops.md' 'a row of the design''s Egress table' $egressRows
+    New-Expected 'handoff-dns.md' 'an environment''s hostname' ($envs | ForEach-Object { $s.environments.$_.hostname })
+    New-Expected 'handoff-dns.md' 'the internal DNS server the load balancer CNAMEs go on' 'DOTADS06'
+    New-Expected 'handoff-dns.md' 'a public DNS server the validation records go on' 'NS11', 'NS12'
+    New-Expected 'handoff-dns.md' 'the Terraform output each value comes from' 'alb_dns_name', 'acm_validation_records'
   )
+
+  # The DNS document's hostnames, for its own checks below.
+  $dnsHostnames = @($envs | ForEach-Object { $s.environments.$_.hostname })
 
   # Every value of these kinds in any handoff document must be an allowed one, so a
   # mistyped ARN or URL can't sit next to the correct one. The gcloud commands use
@@ -107,5 +114,53 @@ Describe 'handoff documents' {
     $found = @([regex]::Matches((Get-Doc $Doc), $Pattern) | ForEach-Object Value | Sort-Object -Unique)
     $wrong = @($found | Where-Object { $Allowed -notcontains $_ })
     $wrong -join ', ' | Should -Be '' -Because "every one of the $Kind in $Doc must match the settings file and the requirements"
+  }
+}
+
+# dot.state.oh.us has an internal copy, on the AD DNS servers, and a separate public copy,
+# on NS11 and NS12. The load balancer CNAMEs belong only in the internal copy: they point
+# at private addresses. The certificate validation records belong only in the public copy,
+# because ACM checks them from the internet.
+Describe 'handoff-dns.md' -ForEach @(@{ Hostnames = $dnsHostnames }) {
+  BeforeAll {
+    $script:dns = Get-Doc 'handoff-dns.md'
+    # The text of each level-2 section whose heading matches $Heading.
+    function Get-Section([string] $Heading) {
+      @([regex]::Matches($dns, '(?ms)^## [^\r\n]*' + $Heading + '[^\r\n]*\r?\n(.*?)(?=^## |\z)') | ForEach-Object { $_.Groups[1].Value }) -join "`n"
+    }
+  }
+
+  It 'puts the validation records, and not the load balancer CNAMEs, in its section for the public server' {
+    $public = Get-Section 'NS11'
+    $public | Should -Match 'acm_validation_records'
+    $public | Should -Not -Match 'alb_dns_name'
+  }
+
+  It 'puts the load balancer CNAMEs, and not the validation records, in its section for the internal server' {
+    $internal = Get-Section 'DOTADS06'
+    $internal | Should -Match 'alb_dns_name'
+    $internal | Should -Not -Match 'acm_validation_records'
+  }
+
+  It 'gives each hostname exactly one validation record, and the two records different values' {
+    # A leftover example value next to the real one would be created as written.
+    foreach ($h in $Hostnames) {
+      $names = @([regex]::Matches($dns, '_[0-9a-f]+\.' + [regex]::Escape($h)) | ForEach-Object Value | Sort-Object -Unique)
+      $names -join ', ' | Should -Match '^_[0-9a-f]{32}\.' -Because "the document must give $h's validation record name"
+      $names.Count | Should -Be 1 -Because "$h has one validation record, so the document must name only it: $($names -join ', ')"
+    }
+    $values = @([regex]::Matches($dns, '_[0-9a-f]{32}\.[a-z]+\.acm-validations\.aws') | ForEach-Object Value | Sort-Object -Unique)
+    $values.Count | Should -Be $Hostnames.Count -Because "each certificate has its own validation value: $($values -join ', ')"
+  }
+
+  It 'names nothing under internal.dot.state.oh.us but the hostnames and their validation records' {
+    $names = @([regex]::Matches($dns, '[\w.-]*internal\.dot\.state\.oh\.us') | ForEach-Object { $_.Value.TrimStart('.') } | Sort-Object -Unique)
+    $names.Count | Should -BeGreaterThan 0
+    $wrong = @($names | Where-Object {
+        $n = $_
+        $n -ne 'internal.dot.state.oh.us' -and $n -notin $Hostnames -and
+        -not ($Hostnames | Where-Object { $n -match ('^_[0-9a-f]+\.' + [regex]::Escape($_) + '$') })
+      })
+    $wrong -join ', ' | Should -Be '' -Because 'a mistyped name would be created as written'
   }
 }

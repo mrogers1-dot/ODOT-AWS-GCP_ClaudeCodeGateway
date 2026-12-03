@@ -164,3 +164,26 @@ run "network_check_resources_plan_with_pending_values" {
     error_message = "The network check's plan must include the tasks' HTTPS egress rule, service_https_out."
   }
 }
+
+# docs/handoff-dns.md requests each environment's certificate early, with only this target,
+# so its validation record can be published before the environment is deployed.
+run "certificate_plans_alone_with_pending_values" {
+  command = plan
+
+  variables {
+    environment      = "dev"
+    gcp              = run.pending_values.gcp
+    oidc             = run.pending_values.oidc
+    settings         = merge(run.pending_values.settings, { hostname = "claude-gateway-dev.internal.dot.state.oh.us" })
+    managed_settings = null
+  }
+
+  plan_options {
+    target = [aws_acm_certificate.this]
+  }
+
+  assert {
+    condition     = aws_acm_certificate.this.domain_name == "claude-gateway-dev.internal.dot.state.oh.us" && aws_acm_certificate.this.validation_method == "DNS"
+    error_message = "The certificate alone must plan, for the hostname, validated by DNS, while the GCP and IdP settings are null."
+  }
+}
