@@ -1,6 +1,9 @@
 # The network check's logic that needs no AWS call (task 12, verification step 1).
 # verify/network-check.ps1 makes the AWS calls and passes the results in.
 
+# Test-InCidr, shared with the other verify/ scripts.
+Import-Module (Join-Path $PSScriptRoot 'Verify.psm1')
+
 # The Development resources the network check applies with -target, as addresses in the
 # environment root. infra/modules/gateway/tests/inputs.tftest.hcl plans the same list
 # with every pending setting null, and NetworkCheck.tests.ps1 checks that the two match.
@@ -200,13 +203,6 @@ function ConvertFrom-FlowLogRecord([Parameter(Mandatory)] [string] $Message) {
 function Test-PublicAddress([string] $Address) {
   -not (@('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16') |
       Where-Object { Test-InCidr $Address $_ })
-}
-
-function Test-InCidr([string] $Address, [string] $Cidr) {
-  $network, $bits = $Cidr -split '/'
-  $toNumber = { param($ip) $b = [Net.IPAddress]::Parse($ip).GetAddressBytes(); [Array]::Reverse($b); [BitConverter]::ToUInt32($b, 0) }
-  $mask = if ([int] $bits -eq 0) { [uint32] 0 } else { [uint32] ([uint32]::MaxValue -shl (32 - [int] $bits)) }
-  ((& $toNumber $Address) -band $mask) -eq ((& $toNumber $network) -band $mask)
 }
 
 # What the flow logs show for each task, as one Check and Found per item, each accepted TCP

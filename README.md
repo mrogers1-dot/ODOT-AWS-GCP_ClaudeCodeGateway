@@ -11,7 +11,7 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). The confirmed environment facts are updated as the build confirms them, most recently December 3, 2026. Open questions remain with the GCP team (G1–G4, G8, G9) and DOT Netops (N3) |
 | Design | Drafted (November 23, 2026), and updated as the build settles details |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
+| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
 | Production go-live | Not scheduled |
 
 Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
@@ -87,9 +87,12 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   ├── developer-setup.md             Developer setup (task 16; not written yet)
 │   └── runbook.md                     Operations runbook (task 16; not written yet)
 ├── verify/
+│   ├── Verify.psm1                    What every verify/ script shares: PASS and FAIL results, AWS calls, address ranges
 │   ├── network-check.ps1              The network check, verification step 1 (task 12)
 │   ├── network-check.sh               What the network check's one-off tasks run
 │   ├── NetworkCheck.psm1              The network check's logic that needs no AWS call
+│   ├── verify-env.ps1                 The environment check, verification steps 4–6 and more (tasks 14 and 18)
+│   ├── VerifyEnv.psm1                 The environment check's logic
 │   └── *.tests.ps1                    Their tests
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions

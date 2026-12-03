@@ -45,7 +45,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $root 'infra\tests\TerraformCode.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'Verify.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'NetworkCheck.psm1') -Force
+Reset-CheckResult
 
 # The check always runs in Development (design: Verification, step 1).
 $environmentName = 'dev'
@@ -53,27 +55,6 @@ $environmentName = 'dev'
 # internal load balancer (design: Verification, step 1).
 $stateDnsName = 'sfw.dot.state.oh.us'
 $egressIpUrl = 'https://checkip.amazonaws.com'
-
-$results = [Collections.Generic.List[object]]::new()
-# Records one check's result and prints it. $Item names the part of N3, or the other
-# requirement, that the check proves.
-function Add-Result([string] $Item, [string] $Check, [bool] $Passed, [string] $Detail) {
-  $results.Add([pscustomobject] @{ Item = $Item; Check = $Check; Passed = $Passed; Detail = $Detail })
-  Write-Host "$(if ($Passed) { 'PASS' } else { 'FAIL' }) [$Item] $Check$(if ($Detail) { ": $Detail" })"
-}
-
-function Stop-Check([string] $Message) {
-  Write-Host "FAIL $Message"
-  exit 1
-}
-
-# Runs aws and returns its JSON output as objects. Throws with AWS's message on failure.
-function Invoke-Aws([string[]] $Arguments) {
-  $raw = aws @Arguments @awsArgs 2>&1
-  $text = ($raw | ForEach-Object { "$_" }) -join "`n"
-  if ($LASTEXITCODE -ne 0) { throw "aws $($Arguments[0]) $($Arguments[1]) failed. AWS said: $text" }
-  if ($text.Trim()) { $text | ConvertFrom-Json }
-}
 
 # Deletes a temporary security group, retrying while the stopped tasks' interfaces detach.
 function Remove-CheckGroup([string] $GroupId) {
@@ -108,16 +89,12 @@ $account = $s.aws.account_id
 $image = "$account.dkr.ecr.$region.amazonaws.com/$($s.project.name)-token-refresher@$digest"
 $checkScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'network-check.sh'))
 
-if (-not $env:AWS_CONFIG_FILE) { $env:AWS_CONFIG_FILE = Join-Path $root '.aws\config' }
-$awsArgs = @('--profile', $s.aws.sso_profile, '--region', $region, '--no-cli-pager', '--output', 'json')
-
 # 1. The account, the VPC, and the attachment's association (N3 item 1).
 try {
-  $identity = Invoke-Aws @('sts', 'get-caller-identity')
+  $null = Connect-Aws -Settings $s
 } catch {
-  Stop-Check "couldn't call AWS. Sign in with aws sso login --profile $($s.aws.sso_profile). $($_.Exception.Message)"
+  Stop-Check $_.Exception.Message
 }
-if ($identity.Account -ne $account) { Stop-Check "signed in to account $($identity.Account), not $account ($($s.aws.account_name))." }
 try {
   $vpcs = @((Invoke-Aws @('ec2', 'describe-vpcs', '--filters', "Name=tag:Name,Values=$($s.network.vpc_name)")).Vpcs)
   if ($vpcs.Count -ne 1) { throw "found $($vpcs.Count) VPCs named $($s.network.vpc_name), not 1. Apply the network stack first (task 5)." }
@@ -135,7 +112,7 @@ if (-not $attachment.Association -or $attachment.Association.State -ne 'associat
   Stop-Check ("$($attachment.TransitGatewayAttachmentId) has no Transit Gateway route table association, so no traffic can reach " +
     'the VPC. That is N3 item 1, for DOT Netops. Nothing was changed.')
 }
-Add-Result 'N3 1' "Attachment $($attachment.TransitGatewayAttachmentId) is associated with Transit Gateway route table $($attachment.Association.TransitGatewayRouteTableId)" $true
+Add-CheckResult 'N3 1' "Attachment $($attachment.TransitGatewayAttachmentId) is associated with Transit Gateway route table $($attachment.Association.TransitGatewayRouteTableId)" $true
 
 # 2. Development's resources the task needs, with a targeted apply.
 $environmentRoot = Join-Path $root "infra\envs\$environmentName"
@@ -235,7 +212,7 @@ try {
       '--platform-version', 'LATEST', '--network-configuration', (ConvertTo-Json $network -Depth 5 -Compress),
       '--overrides', (ConvertTo-Json $overrides -Depth 6 -Compress), '--started-by', 'network-check', '--propagate-tags', 'TASK_DEFINITION')
     if (@($run.failures).Count -gt 0 -or @($run.tasks).Count -eq 0) {
-      Add-Result 'N3 2, 3' "$($subnet.Az) task started" $false "ECS refused to run it: $(ConvertTo-Json @($run.failures) -Compress)"
+      Add-CheckResult 'N3 2, 3' "$($subnet.Az) task started" $false "ECS refused to run it: $(ConvertTo-Json @($run.failures) -Compress)"
       continue
     }
     $tasks += [pscustomobject] @{ Az = $subnet.Az; Subnet = $subnet; Arn = $run.tasks[0].taskArn; Id = ($run.tasks[0].taskArn -split '/')[-1]
@@ -267,10 +244,10 @@ try {
     Start-Sleep -Seconds $PollSeconds
   }
   foreach ($t in $tasks) {
-    if ($t.Running) { Add-Result 'N3 2, 3' "$($t.Az) task started at $($t.Ip) in $($t.Subnet.Cidr), so it reached ECR and CloudWatch Logs" $true }
-    elseif ($t.Stopped) { Add-Result 'N3 2, 3' "$($t.Az) task started" $false $t.Problem }
+    if ($t.Running) { Add-CheckResult 'N3 2, 3' "$($t.Az) task started at $($t.Ip) in $($t.Subnet.Cidr), so it reached ECR and CloudWatch Logs" $true }
+    elseif ($t.Stopped) { Add-CheckResult 'N3 2, 3' "$($t.Az) task started" $false $t.Problem }
     else {
-      Add-Result 'N3 2, 3' "$($t.Az) task started" $false ("still $($t.Status) after $TaskStartMinutes minutes, so ECS was still trying to pull its " +
+      Add-CheckResult 'N3 2, 3' "$($t.Az) task started" $false ("still $($t.Status) after $TaskStartMinutes minutes, so ECS was still trying to pull its " +
         'image from ECR, which it reaches through the Transit Gateway and the shared services VPC. That points at N3 items 2 and 3: ' +
         'the shared services return path and the default route. The flow logs below show whether the pull attempts got replies.')
     }
@@ -280,12 +257,12 @@ try {
   # reaches its subnet and gets replies; the load balancer sends nothing until it's asked.
   foreach ($subnet in Get-LoadBalancerNode -Interfaces $interfaces -Subnet $albSubnets -Project $s.project.name) {
     if (@($subnet.Nodes).Count -eq 0) {
-      Add-Result 'N3 2, 4' "$($subnet.Az) load balancer subnet ($($subnet.Cidr))" $false 'no load balancer node there to test'
+      Add-CheckResult 'N3 2, 4' "$($subnet.Az) load balancer subnet ($($subnet.Cidr))" $false 'no load balancer node there to test'
       continue
     }
     foreach ($node in $subnet.Nodes) {
       $answer = Test-TcpPort -Address $node.Ip -Port 443 -TimeoutSeconds 5
-      Add-Result 'N3 2, 4' "load balancer $($node.Name) in $($subnet.Az) ($($node.Ip)): TCP 443 from this workstation" ($answer.Status -eq 'Connected') $(if ($answer.Status -ne 'Connected') { "$($answer.Status): $($answer.Message)" })
+      Add-CheckResult 'N3 2, 4' "load balancer $($node.Name) in $($subnet.Az) ($($node.Ip)): TCP 443 from this workstation" ($answer.Status -eq 'Connected') $(if ($answer.Status -ne 'Connected') { "$($answer.Status): $($answer.Message)" })
     }
   }
 
@@ -303,7 +280,7 @@ try {
     $detail = if ($passed) { "the task answered at $($t.Ip)" }
     elseif ($answer.Status -eq 'Connected') { "something other than the task answered at $($t.Ip): '$($answer.Banner)'" }
     else { "$($answer.Status) at $($t.Ip): $($answer.Message)" }
-    Add-Result 'N3 2, 4' "$($t.Az) task: TCP 443 from this workstation ($workstation)" $passed $detail
+    Add-CheckResult 'N3 2, 4' "$($t.Az) task: TCP 443 from this workstation ($workstation)" $passed $detail
   }
 
   # The outbound checks' results, from the task's log stream.
@@ -318,15 +295,15 @@ try {
     }
     foreach ($x in $t.Log.Results) {
       $item = switch ($x.Check) { 'https' { 'N3 3' } 'dns' { 'DNS' } 'egress-ip' { 'G2' } default { 'Task' } }
-      Add-Result $item "$($t.Az) task: $($x.Check)" $x.Passed $x.Detail
+      Add-CheckResult $item "$($t.Az) task: $($x.Check)" $x.Passed $x.Detail
     }
-    if (-not $t.Log.Done) { Add-Result 'N3 3' "$($t.Az) task: outbound checks" $false "$stream had no CHECKS_DONE line after 3 minutes" }
+    if (-not $t.Log.Done) { Add-CheckResult 'N3 3' "$($t.Az) task: outbound checks" $false "$stream had no CHECKS_DONE line after 3 minutes" }
     foreach ($caller in $t.Log.Inbound | Where-Object { $_ -ne $workstation }) {
       Write-Host "NOTE the $($t.Az) task saw the inbound test come from $caller, not this machine's $workstation, so something on the way translates addresses."
     }
   }
 } catch {
-  Add-Result 'Check' 'Run the tasks' $false $_.Exception.Message
+  Add-CheckResult 'Check' 'Run the tasks' $false $_.Exception.Message
 } finally {
   Write-Host ''
   Write-Host 'Removing the temporary resources.'
@@ -384,7 +361,7 @@ while ($true) {
 }
 foreach ($e in $evidence) {
   $item = if ($e.Check -match 'in from') { 'N3 2, 4' } elseif ($e.Check -match 'out to') { 'N3 3' } else { 'N3 2' }
-  Add-Result $item "Flow logs: $($e.Check)" $e.Found $(if (-not $e.Found) { "not on a Transit Gateway interface after $FlowLogWaitMinutes minutes" })
+  Add-CheckResult $item "Flow logs: $($e.Check)" $e.Found $(if (-not $e.Found) { "not on a Transit Gateway interface after $FlowLogWaitMinutes minutes" })
 }
 
 # The summary.
@@ -393,11 +370,5 @@ $egressIps = @($tasks | ForEach-Object { if ($_.Log) { $_.Log.EgressIp } } | Whe
 if ($egressIps.Count -gt 0) {
   Write-Host "Public egress IP, as Google sees it: $($egressIps -join ', '). Record it in the requirements' Confirmed environment (G2)."
 }
-$failed = @($results | Where-Object { -not $_.Passed })
-if ($failed.Count -gt 0) {
-  Write-Host "FAIL $($failed.Count) of $($results.Count) checks failed:"
-  foreach ($f in $failed) { Write-Host "  [$($f.Item)] $($f.Check)$(if ($f.Detail) { ": $($f.Detail)" })" }
-  exit 1
-}
-Write-Host "PASS every check passed ($($results.Count)). N3 is complete: the attachment is associated, traffic from the state network reaches both Availability Zones on TCP 443, and the tasks reach the internet and get replies."
-exit 0
+Complete-Check -PassMessage ('N3 is complete: the attachment is associated, traffic from the state network reaches both Availability ' +
+  'Zones on TCP 443, and the tasks reach the internet and get replies.')

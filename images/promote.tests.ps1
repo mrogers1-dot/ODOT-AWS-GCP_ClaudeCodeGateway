@@ -96,7 +96,8 @@ Describe 'images/promote.ps1' {
 
   AfterEach {
     foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name]) }
-    Remove-Item function:global:aws -ErrorAction SilentlyContinue
+    # Function:\ without global: is the form that removes it from inside a test.
+    Remove-Item Function:\aws -ErrorAction SilentlyContinue
     Remove-Variable -Scope Global -Name PromoteStub -ErrorAction SilentlyContinue
   }
 

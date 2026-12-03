@@ -191,7 +191,8 @@ Describe 'verify/network-check.ps1' {
 
   AfterEach {
     foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name]) }
-    Remove-Item function:global:aws, function:global:terraform -ErrorAction SilentlyContinue
+    # Function:\ without global: is the form that removes them from inside a test.
+    Remove-Item Function:\aws, Function:\terraform -ErrorAction SilentlyContinue
     Remove-Variable -Scope Global -Name NcStub -ErrorAction SilentlyContinue
   }
 
