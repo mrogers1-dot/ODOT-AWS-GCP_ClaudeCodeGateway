@@ -25,8 +25,8 @@ The gateway needs four DNS records, all CNAMEs, two per environment. No A record
 | - | - |
 | 1 | Created on NS11 and NS12 on December 3, 2026. Development's certificate was issued at 10:24 AM. Since 10:50 AM Development's load balancer uses it, so ACM renews it on its own |
 | 2 | Created on NS11 and NS12 on December 3, 2026. Production's certificate was issued at 10:24 AM. Since 10:52 AM Production's load balancer uses it, so ACM renews it on its own |
-| 3 | Development's load balancer was created on December 3, 2026 at 10:50 AM. Create this record on DOTADS06 |
-| 4 | Production's load balancer was created on December 3, 2026 at 10:52 AM. Create this record on DOTADS06 |
+| 3 | Created on DOTADS06 on December 3, 2026. All four internal resolvers checked (`10.16.1.17`, `10.16.10.73`, `10.16.9.55`, `10.16.9.6`) return the load balancer and only private addresses, with no IPv6 address, and public DNS has no answer for the name |
+| 4 | Created on DOTADS06 on December 3, 2026, with the same results as record 3 |
 
 ## Getting the values
 
@@ -196,7 +196,7 @@ Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Na
 Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Name 'claude-gateway.internal'
 ```
 
-Until DOT Netops opens TCP 443 from the state network (request N3), connections to either hostname time out. Once it's open, and until each environment's full apply, each answers with `503`.
+On December 3, 2026, HTTPS from the admin workstation to both hostnames connected with TLS 1.3 and the ACM certificate, which Windows trusts, and each load balancer answered `503`, because no gateway tasks run behind it yet. Each keeps answering `503` until its environment's full apply.
 
 ## Why CNAMEs and not A records
 
