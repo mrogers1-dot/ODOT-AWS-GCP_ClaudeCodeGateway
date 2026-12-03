@@ -18,15 +18,15 @@ The gateway needs four DNS records, all CNAMEs, two per environment. No A record
 | - | - | - | - | - | - |
 | 1 | `_0fd20e00e3dc4a8c376c79afd5011216.claude-gateway-dev.internal.dot.state.oh.us.` | CNAME | `_be5d5747a7501c8fb5d20ea14fc66a3f.wzccmgtwzk.acm-validations.aws.` | NS11 (public) | Permanently |
 | 2 | `_60595e3ebe70d013a5d48d115325fa99.claude-gateway.internal.dot.state.oh.us.` | CNAME | `_1a97163e865dd45bc64b68594a242ef7.wzccmgtwzk.acm-validations.aws.` | NS11 (public) | Permanently |
-| 3 | `claude-gateway-dev.internal.dot.state.oh.us` | CNAME | Development's load balancer DNS name | DOTADS06 (internal) | While Development runs |
-| 4 | `claude-gateway.internal.dot.state.oh.us` | CNAME | Production's load balancer DNS name | DOTADS06 (internal) | While Production runs |
+| 3 | `claude-gateway-dev.internal.dot.state.oh.us.` | CNAME | `internal-claude-gateway-dev-alb-1225553812.us-east-2.elb.amazonaws.com.` | DOTADS06 (internal) | While Development's load balancer exists |
+| 4 | `claude-gateway.internal.dot.state.oh.us.` | CNAME | `internal-claude-gateway-prod-alb-1026447074.us-east-2.elb.amazonaws.com.` | DOTADS06 (internal) | While Production's load balancer exists |
 
 | # | Status |
 | - | - |
-| 1 | Created on NS11 and NS12 on December 3, 2026. Development's certificate was issued at 10:24 AM and expires June 19, 2027 unless its load balancer uses it before then |
-| 2 | Created on NS11 and NS12 on December 3, 2026. Production's certificate was issued at 10:24 AM and expires June 19, 2027 unless its load balancer uses it before then |
-| 3 | Waiting for Development's deployment (task 14), which creates its load balancer |
-| 4 | Waiting for Production's deployment (task 18), which creates its load balancer |
+| 1 | Created on NS11 and NS12 on December 3, 2026. Development's certificate was issued at 10:24 AM. Since 10:50 AM Development's load balancer uses it, so ACM renews it on its own |
+| 2 | Created on NS11 and NS12 on December 3, 2026. Production's certificate was issued at 10:24 AM. Since 10:52 AM Production's load balancer uses it, so ACM renews it on its own |
+| 3 | Development's load balancer was created on December 3, 2026 at 10:50 AM. Create this record on DOTADS06 |
+| 4 | Production's load balancer was created on December 3, 2026 at 10:52 AM. Create this record on DOTADS06 |
 
 ## Getting the values
 
@@ -45,14 +45,25 @@ terraform -chdir=infra\envs\prod output -json acm_validation_records
 
 To request a certificate again, for example after a timeout, see [Troubleshooting](#troubleshooting).
 
-**Records 3 and 4** come from each environment's `alb_dns_name` output, after its full apply:
+**Records 3 and 4** come from each environment's `alb_dns_name` output, once its load balancer exists. A load balancer's DNS name stays the same for its whole life, so each record is created once. Both load balancers exist, and their names are in the table above. To read them again:
 
 ```powershell
 terraform -chdir=infra\envs\dev output -raw alb_dns_name
 terraform -chdir=infra\envs\prod output -raw alb_dns_name
 ```
 
-The value looks like `internal-claude-gateway-dev-alb-1234567890.us-east-2.elb.amazonaws.com`.
+Both load balancers were created before the rest of their environments, on December 3, 2026, with a targeted apply of only the load balancer, its listener, its security group rule, and its access log bucket. None of these needs a GCP or IdP value. Until each environment's full apply adds the gateway tasks, its load balancer answers every request with `503`. To create one this way again, for example after a rebuild, review the plan before you answer `yes`; it must add only these resources and what they need, and change nothing:
+
+```powershell
+terraform -chdir=infra\envs\dev apply `
+  -target=module.gateway.aws_lb_listener.https `
+  -target=module.gateway.aws_vpc_security_group_ingress_rule.alb_https_from_state_network `
+  -target=module.gateway.aws_s3_bucket_server_side_encryption_configuration.alb_logs `
+  -target=module.gateway.aws_s3_bucket_ownership_controls.alb_logs `
+  -target=module.gateway.aws_s3_bucket_lifecycle_configuration.alb_logs
+```
+
+For Production, run the same command with `infra\envs\prod`. A rebuilt load balancer gets a new DNS name, so its record must be updated.
 
 ## Records 1 and 2: certificate validation, on NS11 (public)
 
@@ -132,42 +143,60 @@ aws acm list-certificates --profile dot-web-internal --region us-east-2 `
 
 ## Records 3 and 4: hostnames, on DOTADS06 (internal)
 
-Create each after its environment's full apply, from the `alb_dns_name` output.
+Each value comes from its environment's `alb_dns_name` output (see [Getting the values](#getting-the-values)). Both load balancers exist, so both records can be created now. Each sits in the `internal` folder, directly under `dot.state.oh.us`.
+
+| | Record 3 (Development) | Record 4 (Production) |
+| - | - | - |
+| Alias name | `claude-gateway-dev` | `claude-gateway` |
+| FQDN box must read | `claude-gateway-dev.internal.dot.state.oh.us.` | `claude-gateway.internal.dot.state.oh.us.` |
+| FQDN for target host | `internal-claude-gateway-dev-alb-1225553812.us-east-2.elb.amazonaws.com.` | `internal-claude-gateway-prod-alb-1026447074.us-east-2.elb.amazonaws.com.` |
 
 ### In DNS Manager
 
+Do these steps once for record 3, then again for record 4, with that record's column above.
+
 1. Open DNS Manager and select **DOTADS06**.
 2. Expand **Forward Lookup Zones**, then **dot.state.oh.us**.
-3. If there's no `internal` folder under `dot.state.oh.us`, right-click **dot.state.oh.us** and choose **New Domain...**. Type `internal` and choose **OK**. Choose **New Domain**, not **New Delegation**.
+3. If there's no `internal` folder under `dot.state.oh.us`, right-click **dot.state.oh.us** and choose **New Domain...**. Type `internal` and choose **OK**. Choose **New Domain**, not **New Delegation**. You need this only once.
 4. Right-click the **internal** folder and choose **New Alias (CNAME)...**.
-5. In **Alias name**, type `claude-gateway-dev` for record 3, or `claude-gateway` for record 4.
-6. Check the **Fully qualified domain name (FQDN)** box under it. It must read `claude-gateway-dev.internal.dot.state.oh.us.` or `claude-gateway.internal.dot.state.oh.us.`.
-7. In **Fully qualified domain name (FQDN) for target host**, paste the load balancer's DNS name, for example `internal-claude-gateway-dev-alb-1234567890.us-east-2.elb.amazonaws.com`.
+5. In **Alias name**, type the alias name from the table.
+6. Check the **Fully qualified domain name (FQDN)** box under it. It must read exactly as in the table. If it shows `dot.state.oh.us` twice, cancel and start this record again.
+7. In **Fully qualified domain name (FQDN) for target host**, paste the target from the table, ending in `.elb.amazonaws.com.`.
 8. Leave **Allow any authenticated user to update all DNS records with the same name** unchecked.
 9. Choose **OK**.
 
 ### Or in PowerShell
 
+The same two records, run where DNS Manager runs:
+
 ```powershell
 Add-DnsServerResourceRecordCName -ComputerName DOTADS06 -ZoneName dot.state.oh.us `
   -Name 'claude-gateway-dev.internal' `
-  -HostNameAlias 'internal-claude-gateway-dev-alb-1234567890.us-east-2.elb.amazonaws.com'
+  -HostNameAlias 'internal-claude-gateway-dev-alb-1225553812.us-east-2.elb.amazonaws.com.'
+Add-DnsServerResourceRecordCName -ComputerName DOTADS06 -ZoneName dot.state.oh.us `
+  -Name 'claude-gateway.internal' `
+  -HostNameAlias 'internal-claude-gateway-prod-alb-1026447074.us-east-2.elb.amazonaws.com.'
 ```
 
-### Check it
+### Check them
 
 The zone replicates to the other domain controllers through AD, usually within 15 minutes. Then, from a state network machine:
 
 ```powershell
 nslookup claude-gateway-dev.internal.dot.state.oh.us
+nslookup claude-gateway.internal.dot.state.oh.us
 Resolve-DnsName claude-gateway-dev.internal.dot.state.oh.us -Type AAAA -DnsOnly
+Resolve-DnsName claude-gateway.internal.dot.state.oh.us -Type AAAA -DnsOnly
 ```
 
-`nslookup` must show the load balancer's DNS name as an alias, and two addresses, one in each load balancer subnet (`10.231.230.128/26` and `10.231.231.128/26`). The `AAAA` lookup must return no IPv6 address, because the gateway is IPv4 only. If the name doesn't resolve yet, check that DOTADS06 has it:
+Each `nslookup` must show its load balancer's DNS name as an alias, and only private addresses in the load balancer subnets (`10.231.230.128/26` and `10.231.231.128/26`). AWS documents one address per Availability Zone; on December 3, 2026, each load balancer had only its us-east-2a address, `10.231.230.184` for Development and `10.231.230.146` for Production. Either way the CNAME stays the same. The `AAAA` lookups must return no IPv6 address, because the gateway is IPv4 only. If a name doesn't resolve yet, check that DOTADS06 has it:
 
 ```powershell
 Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Name 'claude-gateway-dev.internal'
+Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Name 'claude-gateway.internal'
 ```
+
+Until DOT Netops opens TCP 443 from the state network (request N3), connections to either hostname time out. Once it's open, and until each environment's full apply, each answers with `503`.
 
 ## Why CNAMEs and not A records
 
@@ -184,5 +213,5 @@ Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Na
   ```
 
   ACM uses the same validation record for the same hostname in the same account, so the new request validates from the existing record. Check that the `acm_validation_records` output still matches the table.
-- **A certificate expired before its environment was deployed:** ACM public certificates last 198 days, and ACM renews only those attached to a load balancer or another AWS service. These two were issued on December 3, 2026, before their load balancers exist, so ACM lists them as not eligible for renewal. Each expires on June 19, 2027 unless its environment's full apply attaches it first. Before each environment's full apply, check its status with `aws acm list-certificates` above. If it's `EXPIRED`, or expires within 30 days, replace it with the same command as for a timeout. The existing validation record validates the new one. Once the full apply attaches the certificate to the load balancer, ACM renews it on its own.
+- **A certificate expired:** ACM public certificates last 198 days, and ACM renews only those attached to a load balancer or another AWS service. Both are attached since December 3, 2026, so ACM renews them. If one is ever replaced while no load balancer uses it, check its status with `aws acm list-certificates` above before the full apply, and replace it again if it's `EXPIRED` or expires within 30 days.
 - **A hostname doesn't resolve on the state network:** check DOTADS06 with `Get-DnsServerResourceRecord` above, then allow time for AD replication. If it resolves on DOTADS06 but not from your machine, run `ipconfig /flushdns` and try again.

@@ -187,3 +187,42 @@ run "certificate_plans_alone_with_pending_values" {
     error_message = "The certificate alone must plan, for the hostname, validated by DNS, while the GCP and IdP settings are null."
   }
 }
+
+# docs/handoff-dns.md creates each environment's load balancer early, with only these
+# targets, so its hostname CNAME can be published and its certificate attached before the
+# environment is deployed. The listener brings the load balancer, its security group, the
+# target group, the certificate, and the access log bucket and its policy; the bucket's
+# other settings and the security group's rule are their own resources.
+run "load_balancer_plans_with_pending_values" {
+  command = plan
+
+  variables {
+    gcp              = run.pending_values.gcp
+    oidc             = run.pending_values.oidc
+    settings         = run.pending_values.settings
+    managed_settings = null
+  }
+
+  plan_options {
+    target = [
+      aws_lb_listener.https,
+      aws_vpc_security_group_ingress_rule.alb_https_from_state_network,
+      aws_s3_bucket_server_side_encryption_configuration.alb_logs,
+      aws_s3_bucket_ownership_controls.alb_logs,
+      aws_s3_bucket_lifecycle_configuration.alb_logs,
+    ]
+  }
+
+  assert {
+    condition     = aws_lb.this.name == "claude-gateway-prod-alb" && aws_lb.this.internal && aws_lb_listener.https.port == 443
+    error_message = "The load balancer's plan must include the internal load balancer claude-gateway-prod-alb and its HTTPS listener."
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.alb_https_from_state_network.from_port == 443
+    error_message = "Without its HTTPS rule from the state network, the load balancer's group would admit nothing."
+  }
+  assert {
+    condition     = aws_s3_bucket_lifecycle_configuration.alb_logs.rule[0].expiration[0].days == 30
+    error_message = "The access log bucket must expire logs after logs.retention_days from the start."
+  }
+}

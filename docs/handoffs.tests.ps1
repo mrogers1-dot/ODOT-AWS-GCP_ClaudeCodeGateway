@@ -121,7 +121,7 @@ Describe 'handoff documents' {
 # on NS11 and NS12. The load balancer CNAMEs belong only in the internal copy: they point
 # at private addresses. The certificate validation records belong only in the public copy,
 # because ACM checks them from the internet.
-Describe 'handoff-dns.md' -ForEach @(@{ Hostnames = $dnsHostnames }) {
+Describe 'handoff-dns.md' -ForEach @(@{ Hostnames = $dnsHostnames; Project = $s.project.name; Region = $s.aws.region }) {
   BeforeAll {
     $script:dns = Get-Doc 'handoff-dns.md'
     # The text of each level-2 section whose heading matches $Heading.
@@ -142,6 +142,26 @@ Describe 'handoff-dns.md' -ForEach @(@{ Hostnames = $dnsHostnames }) {
     $internal | Should -Not -Match 'acm_validation_records'
   }
 
+  It 'creates the load balancers early with exactly the targets the gateway module test plans with every pending setting null' {
+    # infra/modules/gateway/tests/inputs.tftest.hcl proves these plan while the GCP and IdP
+    # settings are null, so the document may target only what that test targets.
+    $hcl = (Get-Content -Raw (Join-Path $PSScriptRoot '..\infra\modules\gateway\tests\inputs.tftest.hcl')) -replace '(?m)^\s*#.*$', ''
+    $run = [regex]::Match($hcl, '(?s)run\s+"load_balancer_plans_with_pending_values"\s*\{.*?target\s*=\s*\[(?<items>.*?)\]').Groups['items'].Value
+    $tested = @($run -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { "module.gateway.$_" } | Sort-Object)
+    $tested.Count | Should -BeGreaterThan 0 -Because 'inputs.tftest.hcl must have the run load_balancer_plans_with_pending_values'
+    $block = @([regex]::Matches($dns, '(?s)```powershell\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -match 'aws_lb_listener\.https' })
+    $block.Count | Should -Be 1 -Because 'the document must have one command that creates the load balancer early'
+    $block[0] | Should -Match 'terraform -chdir=infra\\envs\\dev apply'
+    @([regex]::Matches($block[0], '-target=(\S+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object) | Should -Be $tested
+  }
+
+  It 'gives each environment exactly one load balancer DNS name' {
+    # A leftover example name next to the real one would be created as written.
+    foreach ($e in 'dev', 'prod') {
+      $names = @([regex]::Matches($dns, "internal-$Project-$e-alb-\d+\.$Region\.elb\.amazonaws\.com") | ForEach-Object Value | Sort-Object -Unique)
+      $names.Count | Should -Be 1 -Because "the document must give $e's load balancer DNS name, and only it: $($names -join ', ')"
+    }
+  }
   It 'gives each hostname exactly one validation record, and the two records different values' {
     # A leftover example value next to the real one would be created as written.
     foreach ($h in $Hostnames) {
