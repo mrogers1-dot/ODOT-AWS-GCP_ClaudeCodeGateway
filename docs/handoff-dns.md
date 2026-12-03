@@ -23,8 +23,8 @@ The gateway needs four DNS records, all CNAMEs, two per environment. No A record
 
 | # | Status |
 | - | - |
-| 1 | Development's certificate was requested on December 3, 2026 at 9:57 AM. Create the record by December 6, 2026 at 9:57 AM |
-| 2 | Production's certificate was requested on December 3, 2026 at 9:58 AM. Create the record by December 6, 2026 at 9:58 AM |
+| 1 | Created on NS11 and NS12 on December 3, 2026. Development's certificate was issued at 10:24 AM and expires June 19, 2027 unless its load balancer uses it before then |
+| 2 | Created on NS11 and NS12 on December 3, 2026. Production's certificate was issued at 10:24 AM and expires June 19, 2027 unless its load balancer uses it before then |
 | 3 | Waiting for Development's deployment (task 14), which creates its load balancer |
 | 4 | Waiting for Production's deployment (task 18), which creates its load balancer |
 
@@ -56,7 +56,7 @@ The value looks like `internal-claude-gateway-dev-alb-1234567890.us-east-2.elb.a
 
 ## Records 1 and 2: certificate validation, on NS11 (public)
 
-Both values come from the `acm_validation_records` outputs. Create both records by December 6, 2026 at 9:57 AM. After 72 hours ACM marks a request `VALIDATION_TIMED_OUT`; see [Troubleshooting](#troubleshooting).
+Both values come from the `acm_validation_records` outputs. Both records were created on December 3, 2026, and both certificates were issued the same day. The steps below are kept for rebuilding a record. A new certificate request must find its record within 72 hours, or ACM marks it `VALIDATION_TIMED_OUT`; see [Troubleshooting](#troubleshooting).
 
 In the zone `dot.state.oh.us`, each record sits two folders down: `internal`, then the hostname's first label. Only the record's own first label goes in the **Alias name** box.
 
@@ -184,5 +184,5 @@ Get-DnsServerResourceRecord -ComputerName DOTADS06 -ZoneName dot.state.oh.us -Na
   ```
 
   ACM uses the same validation record for the same hostname in the same account, so the new request validates from the existing record. Check that the `acm_validation_records` output still matches the table.
-- **A certificate expired before its environment was deployed:** ACM public certificates last 198 days, and ACM renews only those attached to a load balancer or another AWS service. These two were requested early, so each must be attached by its environment's full apply within 198 days of being issued, about mid-June 2027. Before each environment's full apply, check its status with `aws acm list-certificates` above. If it's `EXPIRED`, or expires within 30 days, replace it with the same command as for a timeout. The existing validation record validates the new one. Once the full apply attaches the certificate to the load balancer, ACM renews it on its own.
+- **A certificate expired before its environment was deployed:** ACM public certificates last 198 days, and ACM renews only those attached to a load balancer or another AWS service. These two were issued on December 3, 2026, before their load balancers exist, so ACM lists them as not eligible for renewal. Each expires on June 19, 2027 unless its environment's full apply attaches it first. Before each environment's full apply, check its status with `aws acm list-certificates` above. If it's `EXPIRED`, or expires within 30 days, replace it with the same command as for a timeout. The existing validation record validates the new one. Once the full apply attaches the certificate to the load balancer, ACM renews it on its own.
 - **A hostname doesn't resolve on the state network:** check DOTADS06 with `Get-DnsServerResourceRecord` above, then allow time for AD replication. If it resolves on DOTADS06 but not from your machine, run `ipconfig /flushdns` and try again.
