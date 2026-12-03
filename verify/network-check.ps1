@@ -14,14 +14,15 @@
 #      through the shared Resolver rule, records the public egress IP, and listens on 443
 #      (N3 items 2 and 3).
 #   4. From this machine: TCP 443 to each task, through a temporary security group that
-#      admits only the state network prefix list (N3 items 2 and 4). Also a probe to one
-#      unused address in each load balancer subnet, because Netops may have opened only
-#      those subnets; nothing answers there, so the flow logs show whether it arrived.
+#      admits only the state network prefix list (N3 items 2 and 4). Also TCP 443 to each
+#      of the project's load balancer nodes, because Netops may have opened only the load
+#      balancer subnets. A load balancer subnet with no node fails, because nothing there
+#      can be tested.
 #   5. Removes the tasks, the temporary security group, and the temporary task definition,
 #      even when a step fails or the run is stopped with Ctrl+C.
-#   6. Waits for the VPC flow logs to show the traffic on the Transit Gateway interfaces:
-#      in from this machine to each task and probe address, and out to the internet and
-#      back. Flow logs arrive in batches of up to 10 minutes, so this takes a while.
+#   6. Waits for the VPC flow logs to show each task's traffic on its own interface: in
+#      from this machine, and out to public internet addresses and back. Flow logs arrive
+#      in batches of up to 10 minutes, so this takes a while.
 #
 # Run it from a state network workstation, after aws sso login --profile dot-web-internal.
 #
@@ -173,7 +174,6 @@ $appSubnets = @(Get-TierSubnet 'app')
 $albSubnets = @(Get-TierSubnet 'alb')
 $transitGatewayEnis = @($interfaces | Where-Object InterfaceType -eq 'transit_gateway' | ForEach-Object NetworkInterfaceId)
 if ($transitGatewayEnis.Count -eq 0) { Stop-Check "$vpcId has no Transit Gateway network interfaces." }
-$addressesInUse = @($interfaces | ForEach-Object PrivateIpAddress)
 $workstation = Get-LocalAddress -Destination ($s.network.vpc_cidr -split '/')[0]
 
 # 3 to 5. The tasks and the inbound tests, then the cleanup.
@@ -188,7 +188,6 @@ $tags = @{
 $groupId = $null
 $taskDefinitionArn = $null
 $tasks = @()
-$probes = @()
 $startedAt = [DateTime]::UtcNow
 try {
   # A group left by an earlier run that was stopped before its cleanup.
@@ -277,13 +276,17 @@ try {
     }
   }
 
-  # Nothing listens in the load balancer subnets, so this connection fails either way. The
-  # flow logs show whether it reached the VPC.
-  foreach ($subnet in $albSubnets) {
-    $ip = Get-ProbeAddress -Cidr $subnet.Cidr -InUse $addressesInUse
-    $probe = Test-TcpPort -Address $ip -Port 443 -TimeoutSeconds 10
-    $probes += [pscustomobject] @{ Name = "alb-$($subnet.Az)"; Ip = $ip }
-    Write-Host "Probed $ip in the $($subnet.Az) load balancer subnet ($($subnet.Cidr)) on TCP 443: $($probe.Status). The flow logs show whether it arrived."
+  # Each of the project's load balancer nodes. A connection shows that the state network
+  # reaches its subnet and gets replies; the load balancer sends nothing until it's asked.
+  foreach ($subnet in Get-LoadBalancerNode -Interfaces $interfaces -Subnet $albSubnets -Project $s.project.name) {
+    if (@($subnet.Nodes).Count -eq 0) {
+      Add-Result 'N3 2, 4' "$($subnet.Az) load balancer subnet ($($subnet.Cidr))" $false 'no load balancer node there to test'
+      continue
+    }
+    foreach ($node in $subnet.Nodes) {
+      $answer = Test-TcpPort -Address $node.Ip -Port 443 -TimeoutSeconds 5
+      Add-Result 'N3 2, 4' "load balancer $($node.Name) in $($subnet.Az) ($($node.Ip)): TCP 443 from this workstation" ($answer.Status -eq 'Connected') $(if ($answer.Status -ne 'Connected') { "$($answer.Status): $($answer.Message)" })
+    }
   }
 
   # Each task's listener answers with its banner, so a firewall answering in its place
@@ -353,9 +356,8 @@ try {
   }
 }
 
-# 6. The flow logs: each task's own interface, and the Transit Gateway interfaces for the
-# probes. A record's timestamp is the start of its aggregation window, up to 10 minutes
-# before the traffic.
+# 6. The flow logs, on each task's own interface. A record's timestamp is the start of its
+# aggregation window, up to 10 minutes before the traffic.
 $workstations = @(@($workstation) + @($tasks | ForEach-Object { if ($_.Log) { $_.Log.Inbound } }) | Where-Object { $_ } | Sort-Object -Unique)
 # A task that never started sent no inbound test, but its image pulls may show whether
 # traffic leaves the VPC and whether replies come back.
@@ -374,15 +376,14 @@ while ($true) {
     @()
   }
   $records = @($events | ForEach-Object { ConvertFrom-FlowLogRecord $_.message })
-  $evidence = @(Get-FlowLogEvidence -Records $records -Workstation $workstations -VpcCidr $s.network.vpc_cidr `
-      -TransitGatewayEni $transitGatewayEnis -Task $ranTasks -Probe $probes)
+  $evidence = @(Get-FlowLogEvidence -Records $records -Workstation $workstations -Task $ranTasks)
   $missing = @($evidence | Where-Object { -not $_.Found })
   if ($missing.Count -eq 0 -or (Get-Date) -ge $deadline) { break }
   Write-Host "  $($missing.Count) of $($evidence.Count) aren't in the flow logs yet. Checking again in a minute."
   Start-Sleep -Seconds 60
 }
 foreach ($e in $evidence) {
-  $item = if ($e.Check -match 'subnet:') { 'N3 4' } elseif ($e.Check -match 'in from') { 'N3 2, 4' } elseif ($e.Check -match 'out to') { 'N3 3' } else { 'N3 2' }
+  $item = if ($e.Check -match 'in from') { 'N3 2, 4' } elseif ($e.Check -match 'out to') { 'N3 3' } else { 'N3 2' }
   Add-Result $item "Flow logs: $($e.Check)" $e.Found $(if (-not $e.Found) { "not on a Transit Gateway interface after $FlowLogWaitMinutes minutes" })
 }
 

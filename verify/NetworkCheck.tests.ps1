@@ -152,13 +152,31 @@ Describe 'Get-LocalAddress' {
   }
 }
 
-Describe 'Get-ProbeAddress' {
-  It 'picks the subnet''s last usable address' {
-    Get-ProbeAddress -Cidr '10.231.230.128/26' | Should -Be '10.231.230.190'
+Describe 'Get-LoadBalancerNode' {
+  BeforeAll {
+    function New-Interface([string] $Ip, [string] $Subnet, [string] $Description, [string] $Type = 'interface') {
+      [pscustomobject] @{ PrivateIpAddress = $Ip; SubnetId = $Subnet; Description = $Description; InterfaceType = $Type }
+    }
+    $script:subnets = @(
+      [pscustomobject] @{ Az = 'az1'; Id = 'subnet-alb-az1'; Cidr = '10.231.230.128/26' }
+      [pscustomobject] @{ Az = 'az2'; Id = 'subnet-alb-az2'; Cidr = '10.231.231.128/26' }
+    )
   }
 
-  It 'skips addresses a network interface already uses' {
-    Get-ProbeAddress -Cidr '10.231.231.128/26' -InUse '10.231.231.190', '10.231.231.189' | Should -Be '10.231.231.188'
+  It 'lists each subnet''s load balancer nodes, and none where a load balancer has no node' {
+    # The load balancers on December 3, 2026: each had a node only in us-east-2a.
+    $interfaces = @(
+      New-Interface '10.231.230.184' 'subnet-alb-az1' 'ELB app/claude-gateway-dev-alb/2acc90dc963d9359'
+      New-Interface '10.231.230.146' 'subnet-alb-az1' 'ELB app/claude-gateway-prod-alb/3515b0eb1f0e6038'
+      New-Interface '10.231.230.237' 'subnet-tgw-az1' 'Network Interface for Transit Gateway Attachment tgw-attach-0f0dfd97dca1a604f' 'transit_gateway'
+      New-Interface '10.231.230.93' 'subnet-app-az1' 'arn:aws:ecs:us-east-2:577881328002:attachment/x'
+      New-Interface '10.231.230.150' 'subnet-alb-az1' 'ELB app/someone-elses-alb/1234567890abcdef'
+    )
+    $r = @(Get-LoadBalancerNode -Interfaces $interfaces -Subnet $subnets -Project 'claude-gateway')
+    $r.Az | Should -Be 'az1', 'az2'
+    $r[0].Cidr | Should -Be '10.231.230.128/26'
+    ($r[0].Nodes | ForEach-Object { "$($_.Name) $($_.Ip)" }) | Should -Be 'claude-gateway-dev-alb 10.231.230.184', 'claude-gateway-prod-alb 10.231.230.146'
+    @($r[1].Nodes) | Should -HaveCount 0
   }
 }
 
@@ -179,53 +197,63 @@ Describe 'ConvertFrom-FlowLogRecord' {
 
 Describe 'Get-FlowLogEvidence' {
   BeforeAll {
-    $script:tgw = 'eni-tgw1', 'eni-tgw2'
     $script:tasks = @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Eni = 'eni-task1' })
-    $script:probes = @([pscustomobject] @{ Name = 'alb-az1'; Ip = '10.231.230.190' })
     function ConvertFrom-Line([string] $Line, [string] $Action = 'ACCEPT') {
       ConvertFrom-FlowLogRecord "2 577881328002 $Line 6 3 180 1764603000 1764603060 $Action OK"
     }
   }
 
-  It 'reads a task''s traffic from its own interface, and a probe''s from a Transit Gateway interface, as AWS logs them' {
-    # A Transit Gateway interface logs its own address in place of the far end: as the
-    # source of traffic coming into the VPC, and as the destination of traffic leaving it.
-    # Only the task's own interface shows the real addresses (VPC user guide, "Flow log
-    # record examples", traffic through a transit gateway).
+  It 'reads a task''s traffic from its own interface, as AWS logs it' {
+    # A Transit Gateway interface logs its own address in place of the far end, so only the
+    # task's own interface shows the real addresses (VPC user guide, "Flow log record
+    # examples", traffic through a transit gateway).
     $records = @(
       ConvertFrom-Line 'eni-task1 10.115.140.139 10.231.230.10 51000 443'
       ConvertFrom-Line 'eni-task1 10.231.230.10 3.16.115.162 40000 443'
       ConvertFrom-Line 'eni-task1 3.16.115.162 10.231.230.10 443 40000'
       ConvertFrom-Line 'eni-tgw1 10.231.230.10 10.231.230.237 40000 443'
-      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 443'
     )
     $e = @{}
-    Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' -TransitGatewayEni $tgw `
-      -Task $tasks -Probe $probes | ForEach-Object { $e[$_.Check] = $_.Found }
-    $e.Keys | Should -HaveCount 4
+    Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -Task $tasks | ForEach-Object { $e[$_.Check] = $_.Found }
+    $e.Keys | Should -HaveCount 3
     $e['az1 task: in from the workstation'] | Should -BeTrue
     $e['az1 task: out to the internet'] | Should -BeTrue
     $e['az1 task: replies from the internet'] | Should -BeTrue
-    $e['alb-az1 subnet: in from the state network'] | Should -BeTrue
+  }
+
+  It 'counts only public addresses as the internet, not private ones outside the VPC' {
+    # The run on December 3, 2026: replies came from Netops' private addresses, and none
+    # from public ones such as the ECR registry, so the internet path was still broken.
+    $records = @(
+      ConvertFrom-Line 'eni-task1 10.231.230.10 10.231.196.124 40000 443'
+      ConvertFrom-Line 'eni-task1 10.231.196.124 10.231.230.10 443 40000'
+      ConvertFrom-Line 'eni-task1 10.231.230.10 172.20.1.5 40001 443'
+      ConvertFrom-Line 'eni-task1 192.168.1.9 10.231.230.10 443 40002'
+    )
+    $e = @{}
+    Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' `
+      -Task @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Eni = 'eni-task1'; Inbound = $false }) | ForEach-Object { $e[$_.Check] = $_.Found }
+    $e['az1 task: out to the internet'] | Should -BeFalse
+    $e['az1 task: replies from the internet'] | Should -BeFalse
   }
 
   It 'looks only for outbound traffic from a task that never started, because no inbound test reached it' {
     # The first run, on December 1, 2026: the image pull left the VPC, and nothing came back.
     $records = @(ConvertFrom-Line 'eni-task1 10.231.230.10 3.16.115.162 40000 443')
-    $e = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' -TransitGatewayEni $tgw `
+    $e = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' `
         -Task @([pscustomobject] @{ Name = 'az1'; Ip = '10.231.230.10'; Eni = 'eni-task1'; Inbound = $false }))
     $e.Check | Should -Be 'az1 task: out to the internet', 'az1 task: replies from the internet'
     $e.Found | Should -Be $true, $false
   }
 
   It 'accepts any of several workstation addresses, such as the one the task saw when a firewall translates it' {
-    $records = @(ConvertFrom-Line 'eni-task1 10.16.3.9 10.231.230.10 51000 443')
-    $e = Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139', '10.16.3.9' -VpcCidr '10.231.230.0/23' `
-      -TransitGatewayEni $tgw -Task $tasks -Probe $probes
+    # On December 3, 2026 the load balancers saw the workstation as 10.226.90.193.
+    $records = @(ConvertFrom-Line 'eni-task1 10.226.90.193 10.231.230.10 51000 443')
+    $e = Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139', '10.226.90.193' -Task $tasks
     ($e | Where-Object Check -eq 'az1 task: in from the workstation').Found | Should -BeTrue
   }
 
-  It 'counts nothing rejected, on another port, from inside the VPC, or on the wrong interface' {
+  It 'counts nothing rejected, on another port, from inside the VPC, or on another interface' {
     $records = @(
       # Rejected by the task's security group.
       ConvertFrom-Line 'eni-task1 10.115.140.139 10.231.230.10 51000 443' 'REJECT'
@@ -236,13 +264,8 @@ Describe 'Get-FlowLogEvidence' {
       # Another task's interface, and a Transit Gateway interface, for this task's address.
       ConvertFrom-Line 'eni-task2 10.231.230.10 142.250.1.1 40001 443'
       ConvertFrom-Line 'eni-tgw2 142.250.1.1 10.231.230.10 443 40001'
-      # A probe address on the task's interface, or rejected, or on another port.
-      ConvertFrom-Line 'eni-task1 10.231.230.237 10.231.230.190 51001 443'
-      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 443' 'REJECT'
-      ConvertFrom-Line 'eni-tgw1 10.231.230.237 10.231.230.190 51001 80'
     )
-    $found = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -VpcCidr '10.231.230.0/23' `
-        -TransitGatewayEni $tgw -Task $tasks -Probe $probes | Where-Object Found)
+    $found = @(Get-FlowLogEvidence -Records $records -Workstation '10.115.140.139' -Task $tasks | Where-Object Found)
     $found.Check | Should -BeNullOrEmpty
   }
 }

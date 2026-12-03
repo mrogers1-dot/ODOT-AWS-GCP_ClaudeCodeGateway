@@ -73,6 +73,8 @@ Describe 'verify/network-check.ps1' {
       TaskMode            = 'running'
       Stopped             = @{}
       Ips                 = @{ az1 = '127.0.0.2'; az2 = '127.0.0.3' }
+      # Development's load balancer nodes, by load balancer subnet. $null is no node there.
+      AlbNodes            = @{ az1 = '127.0.0.5'; az2 = '127.0.0.6' }
       Logs                = @{ az1 = @(Get-PassingLog 'az1'); az2 = @(Get-PassingLog 'az2') }
       FlowRecords         = @()
       LeftoverGroup       = $false
@@ -139,7 +141,14 @@ Describe 'verify/network-check.ps1' {
               (& $subnet 'az1' 'alb' '127.0.1.0/26'), (& $subnet 'az2' 'alb' '127.0.2.0/26')) } | ConvertTo-Json -Depth 5
         }
         'ec2 describe-network-interfaces' {
-          '{"NetworkInterfaces":[{"NetworkInterfaceId":"eni-tgw1","InterfaceType":"transit_gateway","PrivateIpAddress":"10.231.230.237"},{"NetworkInterfaceId":"eni-tgw2","InterfaceType":"transit_gateway","PrivateIpAddress":"10.231.231.231"}]}'
+          $enis = @(
+            [pscustomobject] @{ NetworkInterfaceId = 'eni-tgw1'; InterfaceType = 'transit_gateway'; PrivateIpAddress = '10.231.230.237'; SubnetId = 'subnet-tgw-az1'; Description = 'Network Interface for Transit Gateway Attachment' }
+            [pscustomobject] @{ NetworkInterfaceId = 'eni-tgw2'; InterfaceType = 'transit_gateway'; PrivateIpAddress = '10.231.231.231'; SubnetId = 'subnet-tgw-az2'; Description = 'Network Interface for Transit Gateway Attachment' }
+          )
+          foreach ($az in 'az1', 'az2') {
+            if ($s.AlbNodes[$az]) { $enis += [pscustomobject] @{ NetworkInterfaceId = "eni-alb-$az"; InterfaceType = 'interface'; PrivateIpAddress = $s.AlbNodes[$az]; SubnetId = "subnet-alb-$az"; Description = 'ELB app/claude-gateway-dev-alb/2acc90dc963d9359' } }
+          }
+          @{ NetworkInterfaces = $enis } | ConvertTo-Json -Depth 5
         }
         'ec2 describe-security-groups' {
           $filters = ($call | Where-Object { "$_" -like 'Name=group-name*' }) -join ' '
@@ -219,7 +228,9 @@ Describe 'verify/network-check.ps1' {
       $r.ExitCode | Should -Be 1 -Because $r.Output
       $r.Output | Should -Match 'FAIL .*az1 task started.*N3 items 2 and 3'
       $r.Output | Should -Match 'i/o timeout'
-      $r.Output | Should -Match 'FAIL .*alb-az1 subnet: in from the state network'
+      # Nothing listens on the stub's load balancer nodes here, so the connections are refused.
+      $r.Output | Should -Match 'FAIL .*load balancer claude-gateway-dev-alb in az1 \(127\.0\.0\.5\): TCP 443 from this workstation: Refused'
+      $r.Output | Should -Not -Match 'subnet: in from the state network'
       # Its pull attempts still show which way traffic got through; no inbound test ran.
       $r.Output | Should -Match 'PASS .*Flow logs: az1 task: out to the internet'
       $r.Output | Should -Match 'FAIL .*Flow logs: az1 task: replies from the internet'
@@ -246,12 +257,16 @@ Describe 'verify/network-check.ps1' {
 
   Context 'when every check passes' {
     BeforeEach {
-      # Listeners standing in for the tasks, each answering with its banner.
+      # Listeners standing in for the tasks, each answering with its banner, and for the
+      # load balancer nodes, which send nothing.
       $script:listeners = @(
         foreach ($az in 'az1', 'az2') {
           $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($global:NcStub.Ips[$az]), 443)
           $l.Start()
           [pscustomobject] @{ Listener = $l; Banner = "claude-gateway-network-check $az" }
+          $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($global:NcStub.AlbNodes[$az]), 443)
+          $l.Start()
+          [pscustomobject] @{ Listener = $l; Banner = '' }
         }
       )
       $script:listenerJobs = @(
@@ -279,8 +294,6 @@ Describe 'verify/network-check.ps1' {
           # The same traffic on the Transit Gateway interface, with its own address.
           New-FlowRecord 'eni-tgw1' $ip '10.231.230.237' 40000 443
         }
-        New-FlowRecord 'eni-tgw1' '10.231.230.237' '127.0.1.62' 51001 443
-        New-FlowRecord 'eni-tgw2' '10.231.231.231' '127.0.2.62' 51002 443
       )
       $global:NcStub.DeleteGroupFailures = 1
     }
@@ -297,9 +310,18 @@ Describe 'verify/network-check.ps1' {
       $r.Output | Should -Match 'PASS .*Transit Gateway route table tgw-rtb-034b936460031dc3e'
       $r.Output | Should -Match 'PASS .*az1 task: TCP 443 from this workstation'
       $r.Output | Should -Match 'PASS .*az2 task: TCP 443 from this workstation'
-      $r.Output | Should -Match 'PASS .*alb-az2 subnet: in from the state network'
+      $r.Output | Should -Match 'PASS .*load balancer claude-gateway-dev-alb in az1 \(127\.0\.0\.5\): TCP 443 from this workstation'
+      $r.Output | Should -Match 'PASS .*load balancer claude-gateway-dev-alb in az2 \(127\.0\.0\.6\): TCP 443 from this workstation'
       $r.Output | Should -Match 'PASS .*Flow logs: az1 task: out to the internet'
       $r.Output | Should -Match '52\.14\.1\.2'
+    }
+
+    It 'fails a load balancer subnet with no node, because nothing there can be tested' {
+      $global:NcStub.AlbNodes.az2 = $null
+      $r = Invoke-Check
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match 'FAIL .*az2 load balancer subnet \(127\.0\.2\.0/26\): no load balancer node there to test'
+      $r.Output | Should -Match 'PASS .*load balancer claude-gateway-dev-alb in az1'
     }
 
     It 'applies only the targets the module test plans, after terraform init' {

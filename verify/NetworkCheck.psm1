@@ -156,22 +156,24 @@ function Get-LocalAddress([Parameter(Mandatory)] [string] $Destination) {
   }
 }
 
-# An address in $Cidr for the load balancer subnet probe: the last usable one (AWS
-# reserves the subnet's last address), skipping any in $InUse.
-function Get-ProbeAddress([Parameter(Mandatory)] [string] $Cidr, [string[]] $InUse = @()) {
-  $network, $bits = $Cidr -split '/'
-  $bytes = [Net.IPAddress]::Parse($network).GetAddressBytes()
-  [Array]::Reverse($bytes)
-  $base = [BitConverter]::ToUInt32($bytes, 0)
-  $size = [uint32] [Math]::Pow(2, 32 - [int] $bits)
-  # AWS reserves the first four addresses and the last.
-  for ($offset = $size - 2; $offset -ge 4; $offset--) {
-    $b = [BitConverter]::GetBytes([uint32] ($base + $offset))
-    [Array]::Reverse($b)
-    $candidate = [Net.IPAddress]::new($b).ToString()
-    if ($candidate -notin $InUse) { return $candidate }
+# The project's load balancer nodes in each load balancer subnet, from the VPC's network
+# interfaces: one per enabled Availability Zone, described "ELB app/<name>/<id>". Each
+# subnet in $Subnet (Az, Id, Cidr) comes back with its Nodes (Name, Ip), which may be
+# none. Connecting to a node from the state network shows that the state network reaches
+# that subnet and gets replies. An unused address can't show it: flow logs record nothing
+# for an address no network interface has.
+function Get-LoadBalancerNode {
+  param(
+    [AllowEmptyCollection()] [object[]] $Interfaces,
+    [Parameter(Mandatory)] [object[]] $Subnet,
+    [Parameter(Mandatory)] [string] $Project
+  )
+  $pattern = '^ELB app/(?<name>' + [regex]::Escape($Project) + '-[a-z]+-alb)/[0-9a-f]+$'
+  foreach ($s in $Subnet) {
+    $nodes = @($Interfaces | Where-Object { $_ -and $_.SubnetId -eq $s.Id -and $_.Description -match $pattern } |
+        ForEach-Object { [pscustomobject] @{ Name = [regex]::Match($_.Description, $pattern).Groups['name'].Value; Ip = $_.PrivateIpAddress } })
+    [pscustomobject] @{ Az = $s.Az; Id = $s.Id; Cidr = $s.Cidr; Nodes = $nodes }
   }
-  throw "$Cidr has no free address to probe."
 }
 
 # One VPC flow log record in the default format, or nothing for a NODATA or SKIPDATA
@@ -192,6 +194,14 @@ function ConvertFrom-FlowLogRecord([Parameter(Mandatory)] [string] $Message) {
   }
 }
 
+# True when $Address is a public IPv4 address: not private (RFC 1918), shared (RFC 6598),
+# loopback, or link-local. Replies from DOT Netops' private addresses outside the VPC don't
+# show that the internet path works.
+function Test-PublicAddress([string] $Address) {
+  -not (@('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16') |
+      Where-Object { Test-InCidr $Address $_ })
+}
+
 function Test-InCidr([string] $Address, [string] $Cidr) {
   $network, $bits = $Cidr -split '/'
   $toNumber = { param($ip) $b = [Net.IPAddress]::Parse($ip).GetAddressBytes(); [Array]::Reverse($b); [BitConverter]::ToUInt32($b, 0) }
@@ -199,26 +209,20 @@ function Test-InCidr([string] $Address, [string] $Cidr) {
   ((& $toNumber $Address) -band $mask) -eq ((& $toNumber $network) -band $mask)
 }
 
-# What the flow logs show, as one Check and Found per item, each accepted TCP:
-#   - For each task, on the task's own network interface: 443 in from the workstation (any
-#     of its addresses in $Workstation), out to the internet, and replies back. A Transit
-#     Gateway interface logs its own address in place of the far end, so only the task's
-#     interface shows where its traffic went (VPC user guide, "Flow log record examples",
-#     traffic through a transit gateway).
-#   - For each probe address, on a Transit Gateway interface: 443 in to it from outside the
-#     VPC. The source shows as the Transit Gateway interface, not the workstation.
+# What the flow logs show for each task, as one Check and Found per item, each accepted TCP
+# on the task's own network interface: 443 in from the workstation (any of its addresses in
+# $Workstation), out to public internet addresses, and replies back from them. A Transit
+# Gateway interface logs its own address in place of the far end, so only the task's
+# interface shows where its traffic went (VPC user guide, "Flow log record examples",
+# traffic through a transit gateway). Private addresses outside the VPC, such as DOT
+# Netops', don't count as the internet.
 function Get-FlowLogEvidence {
   param(
     [AllowEmptyCollection()] [object[]] $Records,
     [Parameter(Mandatory)] [string[]] $Workstation,
-    [Parameter(Mandatory)] [string] $VpcCidr,
-    [Parameter(Mandatory)] [string[]] $TransitGatewayEni,
-    [object[]] $Task = @(),
-    [object[]] $Probe = @()
+    [object[]] $Task = @()
   )
   $accepted = @($Records | Where-Object { $_ -and $_.Action -eq 'ACCEPT' -and $_.Protocol -eq 6 })
-  $tgw = @($accepted | Where-Object Eni -in $TransitGatewayEni)
-  $inside = { param($ip) Test-InCidr $ip $VpcCidr }
   foreach ($t in $Task) {
     $own = @($accepted | Where-Object Eni -eq $t.Eni)
     # A task with Inbound $false never started, so no inbound test reached it, but its
@@ -231,17 +235,11 @@ function Get-FlowLogEvidence {
     }
     [pscustomobject] @{
       Check = "$($t.Name) task: out to the internet"
-      Found = [bool] ($own | Where-Object { $_.Source -eq $t.Ip -and $_.DestinationPort -eq 443 -and -not (& $inside $_.Destination) })
+      Found = [bool] ($own | Where-Object { $_.Source -eq $t.Ip -and $_.DestinationPort -eq 443 -and (Test-PublicAddress $_.Destination) })
     }
     [pscustomobject] @{
       Check = "$($t.Name) task: replies from the internet"
-      Found = [bool] ($own | Where-Object { $_.Destination -eq $t.Ip -and $_.SourcePort -eq 443 -and -not (& $inside $_.Source) })
-    }
-  }
-  foreach ($p in $Probe) {
-    [pscustomobject] @{
-      Check = "$($p.Name) subnet: in from the state network"
-      Found = [bool] ($tgw | Where-Object { $_.Destination -eq $p.Ip -and $_.DestinationPort -eq 443 })
+      Found = [bool] ($own | Where-Object { $_.Destination -eq $t.Ip -and $_.SourcePort -eq 443 -and (Test-PublicAddress $_.Source) })
     }
   }
 }
@@ -262,4 +260,4 @@ function Get-TaskStopProblem([string] $StoppedReason, [string] $ContainerReason)
 }
 
 Export-ModuleMember -Function Get-NetworkCheckTarget, Get-NetworkCheckUrl, New-NetworkCheckTaskDefinition, Read-NetworkCheckLog,
-  Test-TcpPort, Get-LocalAddress, Get-ProbeAddress, ConvertFrom-FlowLogRecord, Get-FlowLogEvidence, Get-TaskStopProblem
+  Test-TcpPort, Get-LocalAddress, Get-LoadBalancerNode, ConvertFrom-FlowLogRecord, Get-FlowLogEvidence, Get-TaskStopProblem
