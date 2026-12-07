@@ -24,7 +24,9 @@
 #      from this machine, and out to public internet addresses and back. Flow logs arrive
 #      in batches of up to 10 minutes, so this takes a while.
 #
-# Run it from a state network workstation, after aws sso login --profile dot-web-internal.
+# Run it from a state network workstation, after signing in from the repository root:
+#   $env:AWS_CONFIG_FILE = "$PWD\.aws\config"
+#   aws sso login --profile dot-web-internal
 #
 # Usage:  .\verify\network-check.ps1 [-FlowLogWaitMinutes 25]
 # Exit code 0 when every check passes, otherwise 1.

@@ -11,10 +11,10 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). The confirmed environment facts are updated as the build confirms them, most recently December 3, 2026. Open questions remain with the GCP team (G1–G4, G8, G9) and DOT Netops (N3) |
 | Design | Drafted (November 23, 2026), and updated as the build settles details |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed), and task 16 (the developer setup guide and the runbook, written December 3, 2026; the one-time database password rotation in Development waits for Development's deployment). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
+| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP and IdP handoffs are written but not recorded as sent), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed), and task 16 (the developer setup guide and the runbook, written December 3, 2026; the one-time database password rotation in Development waits for Development's deployment), and task 15.1's marker search (`verify/find-marker.ps1`, written December 4 and run against Development on December 7, 2026, when it found markers that were in the logs; it passes once Development is deployed and a tester's prompt is in none of them). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
 | Production go-live | Not scheduled |
 
-Last updated December 3, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Last updated December 7, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ### What exists in AWS
 
@@ -94,6 +94,8 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   ├── NetworkCheck.psm1              The network check's logic that needs no AWS call
 │   ├── verify-env.ps1                 The environment check, verification steps 4–6 and more (tasks 14 and 18)
 │   ├── VerifyEnv.psm1                 The environment check's logic
+│   ├── find-marker.ps1                The marker search: no prompt text in any log (tasks 15.1 and 19.1)
+│   ├── FindMarker.psm1                The marker search's logic
 │   └── *.tests.ps1                    Their tests
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
@@ -193,6 +195,8 @@ aws sts get-caller-identity --profile dot-web-internal
 ```
 
 The profile uses the `AdministratorAccess` permission set in `577881328002`. It has been used for read-only discovery, for turning on outbound identity federation on November 23, 2026, for applying the bootstrap and network stacks on November 24, 2026, and for the targeted applies in both environments on December 1 and 3, 2026. Terraform uses the same profile, so set `AWS_CONFIG_FILE` before running it too.
+
+Netskope re-signs AWS's own endpoints too, with the certificate described under Git below. On the admin workstation the CLI trusts it because `REQUESTS_CA_BUNDLE` points at a bundle that includes Netskope's certificate. In AWS CLI 2.43, `aws s3` commands use the CRT transfer client by default, which ignores that variable and fails with `AWS_IO_TLS_ERROR_NEGOTIATION_FAILURE`. So the profile sets `s3.preferred_transfer_client = classic`, found on December 7, 2026.
 
 ### Git on state workstations
 

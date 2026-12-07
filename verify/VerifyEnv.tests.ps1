@@ -296,6 +296,53 @@ Describe 'Invoke-GatewayRequest' {
     $r.StatusCode | Should -BeNullOrEmpty
     $r.Error | Should -Match 'refused'
   }
+
+  Context 'over HTTPS, with a certificate Windows doesn''t trust for the address' {
+    BeforeAll {
+      # Answers every request with its path, over TLS with a self-signed certificate.
+      $script:httpsCertificate = New-TestCertificate 'CN=localhost, O=Verify Test'
+      $script:httpsListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+      $httpsListener.Start()
+      $script:httpsPort = $httpsListener.LocalEndpoint.Port
+      $script:httpsJob = Start-ThreadJob -ArgumentList $httpsListener, $httpsCertificate {
+        param($listener, $certificate)
+        try {
+          while ($true) {
+            $client = $listener.AcceptTcpClient()
+            try {
+              $ssl = [Net.Security.SslStream]::new($client.GetStream(), $false)
+              $ssl.AuthenticateAsServer($certificate)
+              $reader = [IO.StreamReader]::new($ssl, [Text.Encoding]::ASCII)
+              $null, $path, $null = ($reader.ReadLine()) -split ' '
+              while ($reader.ReadLine()) { }
+              $response = "HTTP/1.1 404 Not Found`r`nServer: loopback-tls`r`nContent-Length: $($path.Length)`r`nConnection: close`r`n`r`n$path"
+              $bytes = [Text.Encoding]::ASCII.GetBytes($response)
+              $ssl.Write($bytes, 0, $bytes.Length)
+              $ssl.Dispose()
+            } catch { }
+            $client.Close()
+          }
+        } catch { }
+      }
+    }
+    AfterAll {
+      $httpsListener.Stop()
+      $httpsJob | Wait-Job -Timeout 10 | Remove-Job -Force
+    }
+
+    It 'refuses the certificate by default' {
+      $r = Invoke-GatewayRequest -Uri "https://127.0.0.1:$httpsPort/x" -Method Get
+      $r.StatusCode | Should -BeNullOrEmpty
+      $r.Error | Should -Not -BeNullOrEmpty
+    }
+
+    It 'accepts it with -SkipCertificateCheck, for a request whose answer doesn''t matter' {
+      $r = Invoke-GatewayRequest -Uri "https://127.0.0.1:$httpsPort/find-marker-control-x" -Method Get -SkipCertificateCheck
+      $r.Error | Should -BeNullOrEmpty
+      $r.StatusCode | Should -Be 404
+      $r.Content | Should -Be '/find-marker-control-x'
+    }
+  }
 }
 
 Describe 'Get-DiscoveryCheck' {

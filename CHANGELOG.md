@@ -4,6 +4,44 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-12-07
+
+### Added
+
+- `.kiro/steering/aws-sign-in.md`, a workspace steering file: whenever Kiro asks for an AWS sign-in, it gives both lines, `$env:AWS_CONFIG_FILE = "$PWD\.aws\config"` and `aws sso login --profile dot-web-internal`, because the profile is only in the repository's `.aws/config`.
+
+### Changed
+
+- When AWS can't be called, `Connect-Aws` in `verify/Verify.psm1` now prints both sign-in lines, not only `aws sso login`, which fails on its own in a new PowerShell window. Its test was changed first and failed. The header comments of `verify/network-check.ps1`, `verify/verify-env.ps1`, and `verify/find-marker.ps1` give both lines too.
+- `docs/status-report.md` adds the marker search and the new test count.
+- Task 15.1's Red check was seen against Development, with two values known to be in its logs. Both runs exited 1, as expected.
+  - A request with a new marker in its path, sent just before the search, was found in one access log file, line 1. The control request showed the logs had caught up about 2 minutes after the search started.
+  - The admin workstation's translated address, `10.226.90.193`, searched from December 3, 2026 at 8 AM Eastern, was found in 3 access log files and in 42 flow log events on the load balancer's two network interfaces, all on December 3.
+  - Both runs passed the ECS group and failed the two RDS log groups, which don't exist until task 14. The ECS group passed because no gateway task has run.
+  An earlier attempt, at 11:33 AM Eastern, came about 2 minutes before the workstation's VPN connection finished at 11:36 AM, while its only DNS server was the home router. It failed every access log check with "has no A record": the hostname doesn't resolve off the state network, and the script said so. Both runs above were made on the VPN.
+
+### Fixed
+
+- `aws s3` commands failed on the admin workstation with `AWS_IO_TLS_ERROR_NEGOTIATION_FAILURE`. Netskope re-signs AWS's endpoints, S3 included, with `ca.stateofohio.goskope.com`. The AWS CLI trusts that certificate through `REQUESTS_CA_BUNDLE`, but AWS CLI 2.43 (now on the workstation) sends `aws s3` commands through its CRT transfer client by default, which ignores that variable. `aws s3api` and every other command worked. The profile in `.aws/config` now sets `s3.preferred_transfer_client = classic`, and a new test in `verify/Verify.tests.ps1` checks it; it failed first. With it, `aws s3 cp` and `aws s3 sync` from the access log bucket work. This also affects the runbook's `aws s3 rm` teardown step.
+- `verify/find-marker.ps1` saved each access log file under its full key, which with the work folder in `%TEMP%` is a path of about 290 characters. The AWS CLI on Windows can't write a path longer than 259 characters, so every download failed. The script now saves each day's files in a folder named for the date, such as `20261203`, under a shorter work folder. The test stub now refuses a path the CLI would; 9 tests failed with it before the fix.
+
+## 2026-12-04
+
+### Added
+
+- The marker search for tasks 15.1 and 19.1, `verify/find-marker.ps1 -Environment dev|prod -Marker <value>`, the design's no-content-in-logs check (Requirement 9.10). After a tester sends a prompt that contains a new marker, it shows the marker is in none of the environment's log groups and none of its load balancer access logs.
+  - Access logs: the load balancer delivers each node's log to S3 every 5 minutes, so a search right after the prompt could miss the marker and pass. The script first sends a control request, with its own marker in the path, to each load balancer node the hostname resolves to, and waits up to 15 minutes (`-ControlTimeoutMinutes`) until every node's log has it. It then searches every access log file delivered since `-Since`, 24 hours earlier by default, in any case. If a node's log never catches up, finding nothing fails, and a control request with no response fails at once with a note to run the script from the state network. The control requests go to each node's address, so their certificate isn't checked; they carry nothing.
+  - Log groups: one CloudWatch Logs Insights query from `-Since` to the end of the wait, which also gives CloudWatch Logs time to take in the prompt's events. It covers the environment's ECS group, both RDS groups, the shared flow log group, and every other group whose name contains `claude-gateway-<env>`, such as Container Insights'. An expected group that doesn't exist fails, because the marker can't be shown absent from it, so both RDS groups fail until task 14.
+  - A match is reported by where it is: the log group, stream, event count, and first and last times, or the access log file and line numbers. The query returns only counts by group and stream, never `@message`, and the matching text is never printed, because it may be a developer's prompt.
+  - A marker must be at least 12 letters, digits, dots, underscores, or hyphens, so the query needs no escaping, a marker in a URL isn't percent-encoded, and short ordinary text can't match by chance. The downloaded access logs are deleted when the script ends.
+  Its logic is in `verify/FindMarker.psm1`. There are 53 new Pester tests: `verify/FindMarker.tests.ps1` (28), `verify/find-marker.tests.ps1` (22), one in `verify/Verify.tests.ps1`, and two in `verify/VerifyEnv.tests.ps1`. The script is tested against a stubbed `aws` that keeps a pretend access log bucket, where a control request's line arrives after a set number of syncs, as the load balancer's do. Each module test failed first. 17 deliberate mistakes were each caught, among them a case-sensitive search, an unescaped marker, a returned log line, a missing group passing, only the expected groups searched, one node's log taken as enough, not waiting, the control request sent to the hostname instead of each node, the query ignoring `-Since`, a failed query taken as complete, the work folder kept, and the flow log group not looked for.
+
+### Changed
+
+- `New-Check` and `Add-Check`, which turn a module's check objects into PASS and FAIL lines, moved from `verify/VerifyEnv.psm1` and `verify/verify-env.ps1` into `verify/Verify.psm1`, so the environment check and the marker search share them. The environment check's tests stayed green.
+- `Invoke-GatewayRequest` in `verify/VerifyEnv.psm1` takes `-SkipCertificateCheck`, for the marker search's control requests to node addresses. The environment check doesn't use it. A test against a loopback HTTPS server with a self-signed certificate shows the request is refused without it and answered with it.
+- The design's no-content-in-logs check and task 15.1 now describe the script.
+
 ## 2026-12-03
 
 ### Added

@@ -6,11 +6,11 @@ Update the "As of" date and every section whenever the README's Status table or
 CHANGELOG.md changes.
 -->
 
-**Subject:** Claude Code Gateway on AWS: status as of December 3, 2026
+**Subject:** Claude Code Gateway on AWS: status as of December 7, 2026
 
 # Claude Code Gateway on AWS: status update
 
-**As of:** Thursday, December 3, 2026
+**As of:** Monday, December 7, 2026
 **Project lead:** Matt Rogers
 **Built with:** Kiro, an AI coding assistant
 
@@ -56,10 +56,11 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 - Handoff documents for the GCP team, the identity provider administrators, DOT Netops, and DNS. Each one has the exact values and steps that team needs.
 - **December 3:** The developer setup guide and the operations runbook. The guide covers the Claude Code version, the settings file that points Claude Code at the gateway, each environment's certificate fingerprint, proxies, and Netskope. ODOT hasn't decided how to deliver that settings file to machines, so for now it's copied by hand, and testers get their own copy that points at Development. The runbook covers releases, Production change control, upgrades, replacing each secret, certificate renewal, scaling, replacing the database, rebuilding and removing an environment, and recovery. Tests check both documents against the project's settings and code. One runbook step, replacing the database password, waits to be tried in Development once it's deployed.
 - **December 3:** Changed how the gateway stores its sign-in signing key, so the key can be replaced without signing every developer out.
+- **December 4 and 7:** A check that no developer's prompt text ends up in any log. A tester sends a prompt containing a unique random value, and the check searches all of the environment's logs for it. The load balancer's logs arrive every 5 minutes, so the check first confirms they've caught up, and doesn't pass until they have. If it finds the value, it reports only where, never the surrounding text. Run against Development on December 7, it found both test values I knew were in the logs. It passes once Development is deployed and a tester's value turns up nowhere.
 
 ### Quality and record keeping
 
-- About 540 automated tests: 112 Terraform tests and 426 PowerShell tests. They run on a laptop without AWS access, after every change.
+- About 590 automated tests: 112 Terraform tests and 480 PowerShell tests. They run on a laptop without AWS access, after every change.
 - Every test was written to fail first. Each one was then checked against deliberate mistakes to prove it catches them.
 - Every Terraform change to AWS was applied only after its plan was reviewed.
 - A dated changelog records every change and decision.
@@ -100,7 +101,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 
 1. Build the gateway image from the GCP build's Dockerfile.
 2. Prove in Development that the gateway can sign in to Google Cloud from AWS.
-3. Deploy Development, and confirm it with the environment check. Then test sign-in, models, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
+3. Deploy Development, and confirm it with the environment check. Then test sign-in, models, that no prompt text reaches the logs, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
 4. Deploy Production, and confirm it with the environment check. Then run resilience tests (losing a server, a zone, or the primary database) and a restore drill.
 5. Work through the go-live checklist, then review after two weeks of use.
 
@@ -125,7 +126,7 @@ No go-live date is set yet. It depends on when the blockers clear.
 Kiro is an AI coding assistant that runs in my editor. On this project, I set the direction, made the decisions, reviewed the work, and ran each change against AWS. Kiro did the research, drafted the documents, and wrote the code and tests. Specifically, Kiro:
 
 - Turned the original request, together with Anthropic's, AWS's, and Google's documentation, into the requirements, design, and build plan, and kept them current as the build settled details.
-- Wrote about 2,300 lines of Terraform in 40 files, the scripts, and the roughly 540 tests, writing each test before the code it checks.
+- Wrote about 2,300 lines of Terraform in 40 files, the scripts, and the roughly 590 tests, writing each test before the code it checks.
 - Surveyed the AWS account and the shared network without changing anything, which answered most of the Netops questions without a meeting.
 - Wrote the handoff documents for the other teams, the developer setup guide, and the runbook. Tests check their values against the project's settings, so the documents can't drift out of date.
 - Diagnosed the current network blocker from AWS network logs. As a result, the Netops request names the exact missing piece.

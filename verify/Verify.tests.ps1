@@ -56,6 +56,19 @@ Add-CheckResult 'Step 6' 'Device sign-in' $true
     $r.Output | Should -Match '(?m)^PASS \[Step 6\] Device sign-in\r?$'
   }
 
+  It 'records the checks a module function returns, made with New-Check' {
+    $r = Invoke-AsScript @'
+Reset-CheckResult
+Add-Check @((New-Check 'Req 9.10' 'first' $true 'fine'), (New-Check 'Req 9.10' 'second' $false 'why'))
+Add-Check (New-Check 'Step 4' 'third' $true)
+Complete-Check -PassMessage 'never printed'
+'@
+    $r.Output | Should -Match '(?m)^PASS \[Req 9\.10\] first: fine\r?$'
+    $r.Output | Should -Match '(?m)^FAIL \[Req 9\.10\] second: why\r?$'
+    $r.Output | Should -Match '(?m)^PASS \[Step 4\] third\r?$'
+    $r.Output | Should -Match 'FAIL 1 of 3 checks failed'
+  }
+
   It 'exits 1 and lists only the failures when any check failed' {
     $r = Invoke-AsScript @'
 Reset-CheckResult
@@ -107,6 +120,16 @@ Stop-Check 'the settings file is missing.'
     $r.ExitCode | Should -Be 1
     $r.Output | Should -Match '(?m)^FAIL the settings file is missing\.'
     $r.Output | Should -Not -Match 'never printed'
+  }
+}
+
+Describe 'The repository''s .aws/config' {
+  It 'makes the project''s profile use the classic S3 transfer client, which trusts Netskope''s certificate through REQUESTS_CA_BUNDLE' {
+    # The CRT client, which AWS CLI 2.43 uses for aws s3 commands by default, ignores
+    # REQUESTS_CA_BUNDLE, so it fails Netskope's re-signed S3 certificate on state machines.
+    $config = Get-Content -Raw (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path '.aws\config')
+    $profileSection = [regex]::Match($config, "(?ms)^\[profile $([regex]::Escape($settings.aws.sso_profile))\]\r?\n(?<body>.*?)(?=^\[|\z)").Groups['body'].Value
+    $profileSection | Should -Match '(?m)^s3\s*=\s*\r?\n(?:[ \t]+\S.*\r?\n)*?[ \t]+preferred_transfer_client\s*=\s*classic\s*$'
   }
 }
 
@@ -169,7 +192,9 @@ Describe 'Connect-Aws and Invoke-Aws' {
 
   It 'tells the operator to sign in when AWS can''t be called' {
     $global:VerifyAwsStub.Fail['sts get-caller-identity'] = 'Error when retrieving token from sso: Token has expired and refresh failed'
-    { Connect-Aws -Settings $settings } | Should -Throw "couldn't call AWS. Sign in with aws sso login --profile dot-web-internal.*Token has expired*"
+    # Both lines, because the profile is only in the repository's .aws/config.
+    { Connect-Aws -Settings $settings } | Should -Throw ("couldn't call AWS. Sign in from the repository root, in this PowerShell window:*" +
+      '$env:AWS_CONFIG_FILE = "$PWD\.aws\config"*aws sso login --profile dot-web-internal*Token has expired*')
   }
 
   It 'refuses another account' {

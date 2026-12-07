@@ -6,12 +6,8 @@
 # Each Get-*Check function returns one or more checks (Item, Check, Passed, Detail) for
 # Add-CheckResult in verify/Verify.psm1.
 
-# Test-PrivateAddress and Test-InCidr, shared with the other verify/ scripts.
+# New-Check, Test-PrivateAddress, and Test-InCidr, shared with the other verify/ scripts.
 Import-Module (Join-Path $PSScriptRoot 'Verify.psm1')
-
-function New-Check([string] $Item, [string] $Check, [bool] $Passed, [string] $Detail) {
-  [pscustomobject] @{ Item = $Item; Check = $Check; Passed = $Passed; Detail = $Detail }
-}
 
 # Verification step 4 and Requirement 1.6, from this machine's resolver: the hostname
 # resolves only to RFC 1918 addresses (Requirement 1.2), has no AAAA record, and is a CNAME
@@ -143,19 +139,26 @@ function Get-CertificateCheck([Parameter(Mandatory)] [object] $Certificate, [Par
 # Sends one HTTPS request and returns StatusCode, Content, Server, and Location, or Error
 # when there's no response. It never follows a redirect, so a redirect is seen, and it
 # doesn't use a proxy, as Claude Code doesn't once the host is in NO_PROXY.
+# -SkipCertificateCheck is only for a request to a load balancer node's address, whose
+# certificate names the hostname, and whose answer doesn't matter, such as the marker
+# search's control request.
 function Invoke-GatewayRequest {
   param(
     [Parameter(Mandatory)] [string] $Uri,
     [Parameter(Mandatory)] [ValidateSet('Get', 'Post')] [string] $Method,
-    [int] $TimeoutSeconds = 15
+    [int] $TimeoutSeconds = 15,
+    [switch] $SkipCertificateCheck
   )
   $failure = $null
   $response = $null
+  # Passed only when set, so the environment check's calls are unchanged.
+  $extra = @{}
+  if ($SkipCertificateCheck) { $extra.SkipCertificateCheck = $true }
   try {
     # -ErrorAction Stop turns a redirect into an InvalidOperationException in PowerShell
     # 7.6, so the error is collected instead, and the response is still returned.
     $response = Invoke-WebRequest -Uri $Uri -Method $Method -SkipHttpErrorCheck -MaximumRedirection 0 -NoProxy -TimeoutSec $TimeoutSeconds `
-      -ErrorAction SilentlyContinue -ErrorVariable failure
+      -ErrorAction SilentlyContinue -ErrorVariable failure @extra
   } catch {
     $failure = @($_)
   }

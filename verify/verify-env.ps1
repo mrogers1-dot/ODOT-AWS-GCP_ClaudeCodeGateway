@@ -20,7 +20,9 @@
 # Every check runs even when an earlier one fails. The HTTPS requests use no proxy and
 # follow no redirect, as Claude Code does once the hostname is in NO_PROXY.
 #
-# Run it from a state network workstation, after aws sso login --profile dot-web-internal.
+# Run it from a state network workstation, after signing in from the repository root:
+#   $env:AWS_CONFIG_FILE = "$PWD\.aws\config"
+#   aws sso login --profile dot-web-internal
 #
 # Usage:  .\verify\verify-env.ps1 -Environment dev
 # Exit code 0 when every check passes, otherwise 1.
@@ -53,10 +55,6 @@ try {
 }
 Write-Host "Checking $label ($publicUrl) from this machine."
 Write-Host ''
-
-function Add-Check([object[]] $Checks) {
-  foreach ($c in $Checks) { Add-CheckResult $c.Item $c.Check $c.Passed $c.Detail }
-}
 
 # Step 4, and the CNAME to the load balancer, whose DNS name comes from AWS.
 $dnsArgs = @{ HostName = $hostName }

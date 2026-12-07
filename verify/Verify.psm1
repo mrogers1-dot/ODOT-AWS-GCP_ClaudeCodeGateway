@@ -21,6 +21,17 @@ function Add-CheckResult([string] $Item, [string] $Check, [bool] $Passed, [strin
 
 function Get-CheckResult { $script:results.ToArray() }
 
+# One check's result, for a module function to return and the script to record with
+# Add-Check, so the module's logic can be tested without printing.
+function New-Check([string] $Item, [string] $Check, [bool] $Passed, [string] $Detail) {
+  [pscustomobject] @{ Item = $Item; Check = $Check; Passed = $Passed; Detail = $Detail }
+}
+
+# Records and prints each check New-Check made.
+function Add-Check([object[]] $Checks) {
+  foreach ($c in $Checks) { Add-CheckResult $c.Item $c.Check $c.Passed $c.Detail }
+}
+
 # Prints the summary and ends the calling script: exit code 0 when every check passed, 1
 # when any failed or none ran, because a run with no checks proved nothing.
 function Complete-Check([Parameter(Mandatory)] [string] $PassMessage) {
@@ -56,7 +67,10 @@ function Connect-Aws([Parameter(Mandatory)] [object] $Settings) {
   try {
     $identity = Invoke-Aws @('sts', 'get-caller-identity')
   } catch {
-    throw "couldn't call AWS. Sign in with aws sso login --profile $($Settings.aws.sso_profile). $($_.Exception.Message)"
+    # Both lines: the profile is only in the repository's .aws/config, and this script's
+    # AWS_CONFIG_FILE doesn't reach the operator's PowerShell window.
+    throw ("couldn't call AWS. Sign in from the repository root, in this PowerShell window:`n" +
+      "  `$env:AWS_CONFIG_FILE = `"`$PWD\.aws\config`"`n  aws sso login --profile $($Settings.aws.sso_profile)`n$($_.Exception.Message)")
   }
   if ($identity.Account -ne $Settings.aws.account_id) {
     throw "signed in to account $($identity.Account), not $($Settings.aws.account_id) ($($Settings.aws.account_name))."
@@ -93,5 +107,5 @@ function Test-PrivateAddress([string] $Address) {
   [bool] (@('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') | Where-Object { Test-InCidr $Address $_ })
 }
 
-Export-ModuleMember -Function Reset-CheckResult, Add-CheckResult, Get-CheckResult, Complete-Check, Stop-Check, Connect-Aws, Invoke-Aws,
-  Test-InCidr, Test-PrivateAddress
+Export-ModuleMember -Function Reset-CheckResult, Add-CheckResult, Get-CheckResult, New-Check, Add-Check, Complete-Check, Stop-Check,
+  Connect-Aws, Invoke-Aws, Test-InCidr, Test-PrivateAddress
