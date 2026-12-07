@@ -398,7 +398,7 @@ Turning spend limits on would mean adding an `admin` block and its keys to the g
 
 There's none today. `gateway.yaml` has no `telemetry` block, so the gateway forwards nothing over OTLP (Requirement 9.5). Its logs in CloudWatch hold metadata only, and the managed settings it sends set Claude Code's five `OTEL_LOG_*` content-logging variables to `0`.
 
-If the project owner asks for a telemetry destination later, it gets metadata only (Requirement 9.9): who, when, model, upstream, token counts, latency, and status. Never turn on an `OTEL_LOG_*` variable, and repeat the design's no-content-in-logs check (a unique marker in a prompt, searched for in every log) against the new destination before it goes live.
+If the project owner asks for a telemetry destination later, it gets metadata only (Requirement 9.9): who, when, model, upstream, token counts, latency, and status. Never turn on an `OTEL_LOG_*` variable, and repeat the design's no-content-in-logs check (a unique marker in a prompt, searched for in every log) against the new destination before it goes live. Once a tester has sent a prompt with a new marker, `.\verify\find-marker.ps1 -Environment dev -Marker <marker>` searches the environment's CloudWatch log groups, including any new one whose name contains `claude-gateway-dev`, and its load balancer access logs. A destination outside AWS, such as an OTLP collector, has to be searched for the same marker there.
 
 ## Record of runs
 

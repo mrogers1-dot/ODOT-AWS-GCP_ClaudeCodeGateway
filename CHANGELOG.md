@@ -14,6 +14,8 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 - When AWS can't be called, `Connect-Aws` in `verify/Verify.psm1` now prints both sign-in lines, not only `aws sso login`, which fails on its own in a new PowerShell window. Its test was changed first and failed. The header comments of `verify/network-check.ps1`, `verify/verify-env.ps1`, and `verify/find-marker.ps1` give both lines too.
 - `docs/status-report.md` adds the marker search and the new test count.
+- The requirements' Confirmed environment records the admin workstation's current tools, Terraform v1.17.3 and AWS CLI v2.43.2 (v1.17.2 and v2.41.1 on December 1), and that Netskope re-signs AWS's own API endpoints, so the AWS CLI depends on `REQUESTS_CA_BUNDLE` and the classic S3 transfer client. The design's Terraform version note has the new version.
+- The runbook's Telemetry section names `.\verify\find-marker.ps1` for the no-content-in-logs check, and says a destination outside AWS has to be searched for the marker there. `docs/docs.tests.ps1` now requires the script in that section; it failed first.
 - Task 15.1's Red check was seen against Development, with two values known to be in its logs. Both runs exited 1, as expected.
   - A request with a new marker in its path, sent just before the search, was found in one access log file, line 1. The control request showed the logs had caught up about 2 minutes after the search started.
   - The admin workstation's translated address, `10.226.90.193`, searched from December 3, 2026 at 8 AM Eastern, was found in 3 access log files and in 42 flow log events on the load balancer's two network interfaces, all on December 3.

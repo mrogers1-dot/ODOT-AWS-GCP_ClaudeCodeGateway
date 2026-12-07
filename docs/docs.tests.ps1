@@ -42,7 +42,7 @@ BeforeDiscovery {
     New-Section $run 'teardown, with the override for the database and load balancer' '^Teardown$' '--no-deletion-protection', 'deletion_protection.enabled', 'destroy'
     New-Section $run 'recovery' '^Recovery$' '1 hour', 'us-east-2'
     New-Section $run 'spend limits' '^Spend limits$' 'Recovery'
-    New-Section $run 'telemetry' '^Telemetry$' 'metadata'
+    New-Section $run 'telemetry' '^Telemetry$' 'metadata', 'verify\find-marker.ps1'
   )
 
   # The JSON each managed settings file holds (design: Developers).

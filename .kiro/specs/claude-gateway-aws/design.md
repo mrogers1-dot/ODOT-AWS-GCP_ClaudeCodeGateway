@@ -774,7 +774,7 @@ docs/
   developer-setup.md  runbook.md
 ```
 
-- Providers: `hashicorp/aws ~> 6.x` (for `aws_iam_outbound_web_identity_federation` and write-only arguments) and `hashicorp/random ~> 3.7` (ephemeral `random_password`). Terraform ≥ 1.11. The workstation has 1.17.2.
+- Providers: `hashicorp/aws ~> 6.x` (for `aws_iam_outbound_web_identity_federation` and write-only arguments) and `hashicorp/random ~> 3.7` (ephemeral `random_password`). Terraform ≥ 1.11. The workstation has 1.17.3 (December 7, 2026).
 - Runs from the admin workstation with an SSO profile for `577881328002` / `AdministratorAccess`.
 - Apply order: `bootstrap` → `network` → DOT Netops routing → `envs/dev` → `envs/prod`.
 - Every setting comes from [`config/settings.yaml`](#settings-file). There are no `.tfvars` files.
