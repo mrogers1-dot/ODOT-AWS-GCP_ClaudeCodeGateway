@@ -89,13 +89,13 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
   - Which Claude models are enabled.
   - The GCP build's files: gateway configuration, Dockerfile, Claude Code version, and sign-in settings.
 - **Impact:** Without these, the gateway can't call Claude and its image can't be built. This blocks deployment of both environments.
-- **Status:** The request document is written and ready to send.
+- **Status:** The request was sent, and I'm waiting for the team's answers.
 
 ### 3. Identity provider administrators: a Development sign-in registration
 
 - **What we need:** A second sign-in (OIDC) registration for the Development hostname, limited to testers.
 - **Impact:** Blocks sign-in testing in Development.
-- **Status:** The request document is written and ready to send.
+- **Status:** The request document is written. It goes out once the GCP team tells us who manages the sign-in registrations.
 
 ## What happens after the blockers clear
 
