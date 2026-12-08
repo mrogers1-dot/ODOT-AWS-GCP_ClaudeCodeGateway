@@ -12,6 +12,62 @@ variable "settings_path" {
   default     = "../settings.yaml"
 }
 
+variable "managed_settings_path" {
+  description = "Path to managed-settings.yaml (task 11), or \"\" while it doesn't exist."
+  type        = string
+  default     = ""
+}
+
+variable "gcp_build_managed_settings_path" {
+  description = "Path to managed-settings.gcp-build.yaml, the GCP build's managed block copied unchanged."
+  type        = string
+  default     = ""
+}
+
+locals {
+  # The managed settings policies: the GCP build's, with task 11's changes. Each policy's
+  # Claude Code settings are under code, cli, or settings, as in the gateway module.
+  managed          = var.managed_settings_path == "" ? null : yamldecode(file(var.managed_settings_path))
+  gcp_build        = var.gcp_build_managed_settings_path != "" && fileexists(var.gcp_build_managed_settings_path) ? yamldecode(file(var.gcp_build_managed_settings_path)) : null
+  managed_policies = try(local.managed.policies, [])
+  managed_blocks   = [for p in local.managed_policies : try(p.code, p.cli, p.settings, {})]
+  # Requirement 5.8: each policy's availableModels, model, and ANTHROPIC_DEFAULT_*_MODEL
+  # values, as "managed policy <n>: <id>". The aliases opus, sonnet, and haiku resolve to
+  # the policy's or the environment's default models, which are checked themselves, and
+  # fable resolves to claude-fable-5, so they pass.
+  managed_aliases = ["opus", "sonnet", "haiku", "fable"]
+  managed_models = flatten([
+    for i, b in local.managed_blocks : [
+      for id in concat(
+        try(b.availableModels, []),
+        [try(b.model, null)],
+        [for k in ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"] : try(b.env[k], null)],
+      ) : "managed policy ${i + 1}: ${id}" if id != null && !contains(local.managed_aliases, id)
+    ]
+  ])
+  # Requirement 5.12: the match: {} catch-all, which every signed-in developer matches.
+  managed_catch_alls = [for i, p in local.managed_policies : i if try(p.match == {}, false)]
+  # try, not a conditional: a conditional needs both results to have one type.
+  catch_all_policy = try(local.managed_policies[local.managed_catch_alls[0]], null)
+  catch_all_block  = try(local.managed_blocks[local.managed_catch_alls[0]], null)
+  catch_all_key    = try([for k in ["code", "cli", "settings"] : k if contains(keys(local.catch_all_policy), k)][0], null)
+
+  # Requirement 5.13: a catch-all added because the GCP build has none sets only
+  # enforceAvailableModels and the env values the module sets in every policy anyway, so it
+  # grants no models or permissions. managed-settings.gcp-build.yaml shows whether it was
+  # added. Each extra key is named by its path, such as cli.permissions.
+  catch_all_added = local.gcp_build != null && !anytrue([for p in try(local.gcp_build.policies, []) : try(p.match == {}, false)])
+  catch_all_env_keys = [
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_TOOL_DETAILS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES",
+  ]
+  catch_all_extra_keys = sort(concat(
+    [for k in try(keys(local.catch_all_policy), []) : k if k != "match" && k != local.catch_all_key],
+    [for k in try(keys(local.catch_all_block), []) : "${local.catch_all_key}.${k}" if !contains(["enforceAvailableModels", "env"], k)],
+    [for k in try(keys(local.catch_all_block.env), []) : "${local.catch_all_key}.env.${k}" if !contains(local.catch_all_env_keys, k)],
+  ))
+}
+
 locals {
   s    = yamldecode(file(var.settings_path))
   envs = local.s.environments
@@ -151,14 +207,14 @@ locals {
   # claude-sonnet-4-5@20250929; an ID in any other form is rejected too.
   model_id_pattern = "^claude-(opus|sonnet|haiku|fable)-([0-9]+)(?:-([0-9]{1,2}))?(?:[-@][0-9]{8})?$"
   allowed_models   = { for env, e in local.envs : env => try(coalescelist(tolist(e.models.allowed), []), []) }
-  env_models = distinct(flatten([
+  env_models = distinct(concat(flatten([
     for env, e in local.envs : [
       for id in concat(
         local.allowed_models[env],
         [for k in ["default_opus", "default_sonnet", "default_haiku"] : try(e.models[k], null)],
       ) : "${env}: ${id}" if id != null
     ]
-  ]))
+  ]), local.managed_models))
   # For each "env: id", the regex captures [family, major, minor]; null if the ID doesn't match.
   model_parts = { for m in local.env_models : m => try(regex(local.model_id_pattern, split(": ", m)[1]), null) }
   old_models = [for m, v in local.model_parts : m if !try(
@@ -262,6 +318,26 @@ output "result" {
   precondition {
     condition     = length(local.old_models) == 0
     error_message = "Not valid models: ${join("; ", local.old_models)}. Every model must be a Claude model at version 4.7 or later, such as claude-opus-4-8 or claude-haiku-5-5, because the us endpoint serves nothing older (Requirement 5.8)."
+  }
+  precondition {
+    condition     = local.managed == null || local.gcp_build != null
+    error_message = "managed-settings.yaml needs managed-settings.gcp-build.yaml next to it: the GCP build's managed block, copied unchanged. It shows whether the catch-all was added (Requirement 5.13)."
+  }
+  precondition {
+    condition     = local.managed == null || length(local.managed_catch_alls) > 0
+    error_message = "managed-settings.yaml has no match: {} catch-all policy. Add one last, so every signed-in developer gets the default models, enforceAvailableModels: true, and the content-logging settings (Requirement 5.12)."
+  }
+  precondition {
+    condition     = length(local.managed_catch_alls) <= 1 && alltrue([for i in local.managed_catch_alls : i == length(local.managed_policies) - 1])
+    error_message = "managed-settings.yaml's match: {} catch-all must be the last policy, and the only one, because the gateway uses the first policy a developer matches. It's policy ${join(" and ", [for i in local.managed_catch_alls : i + 1])} of ${length(local.managed_policies)}."
+  }
+  precondition {
+    condition     = length(local.managed_catch_alls) == 0 || try(local.catch_all_block.enforceAvailableModels == true, false)
+    error_message = "managed-settings.yaml's match: {} catch-all must set enforceAvailableModels: true (Requirement 5.10)."
+  }
+  precondition {
+    condition     = !local.catch_all_added || length(local.catch_all_extra_keys) == 0
+    error_message = "managed-settings.yaml's match: {} catch-all was added, because the GCP build has none, so it must set only enforceAvailableModels, and in env only the ANTHROPIC_DEFAULT_*_MODEL and OTEL_LOG_* values (Requirement 5.13). It also sets: ${join(", ", local.catch_all_extra_keys)}."
   }
   precondition {
     condition     = length(local.defaults_not_allowed) == 0

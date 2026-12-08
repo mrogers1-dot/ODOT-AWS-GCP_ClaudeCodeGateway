@@ -6,22 +6,64 @@ BeforeAll {
   $script:validate = Join-Path $PSScriptRoot 'validate.ps1'
   $script:settings = Get-Content -Raw (Join-Path $PSScriptRoot 'settings.yaml')
 
-  # Runs validate.ps1 on a copy of settings.yaml in which each key of $Replace is replaced
-  # by its value, and returns the exit code and the output. Each key must appear exactly
-  # once, so a change to settings.yaml can't leave a case testing an unchanged file.
-  function Invoke-Validate([System.Collections.IDictionary] $Replace = @{}, [string] $Settings = $script:settings) {
+  # $Text with each key of $Replace replaced by its value. Each key must appear exactly
+  # once, so a change to a fixture can't leave a case testing an unchanged file.
+  function Edit-Text([string] $Text, [System.Collections.IDictionary] $Replace, [string] $Name) {
     # Fixture text uses LF line endings, so the copy does too, however Git checked it out.
-    $text = $Settings -replace "`r`n", "`n"
+    $text = $Text -replace "`r`n", "`n"
     foreach ($old in $Replace.Keys) {
       $count = ([regex]::Matches($text, [regex]::Escape($old))).Count
-      if ($count -ne 1) { throw "Fixture text '$old' found $count times in settings.yaml; expected once." }
+      if ($count -ne 1) { throw "Fixture text '$old' found $count times in $Name; expected once." }
       $text = $text.Replace($old, $Replace[$old])
     }
+    $text
+  }
+
+  # Runs validate.ps1 on a copy of settings.yaml in which each key of $Replace is replaced
+  # by its value, and returns the exit code and the output. -Managed and -GcpBuild are the
+  # texts of managed-settings.yaml and managed-settings.gcp-build.yaml next to the copy;
+  # each file is absent when its text isn't given.
+  function Invoke-Validate([System.Collections.IDictionary] $Replace = @{}, [string] $Settings = $script:settings, [string] $Managed, [string] $GcpBuild) {
     $path = Join-Path $TestDrive 'settings.yaml'
-    Set-Content -Path $path -Value $text -NoNewline
+    Set-Content -Path $path -Value (Edit-Text $Settings $Replace 'settings.yaml') -NoNewline
+    foreach ($file in @(@{ Name = 'managed-settings.yaml'; Text = $Managed }, @{ Name = 'managed-settings.gcp-build.yaml'; Text = $GcpBuild })) {
+      $filePath = Join-Path $TestDrive $file.Name
+      if ($file.Text) { Set-Content -Path $filePath -Value ($file.Text -replace "`r`n", "`n") -NoNewline }
+      else { Remove-Item $filePath -ErrorAction SilentlyContinue }
+    }
     $output = & $script:validate -Path $path *>&1 | Out-String
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
   }
+
+  # A made-up GCP build managed block, in the gateway's documented format: two group
+  # policies on models older than 4.7, and no catch-all.
+  $script:gcpBuild = @'
+policies:
+  - match: { groups: [contractors] }
+    cli:
+      availableModels: [claude-sonnet-4-5]
+      permissions: { deny: ["WebFetch", "WebSearch"] }
+  - match: { groups: [platform-team] }
+    cli:
+      availableModels: [claude-opus-4-1, claude-sonnet-4-5, claude-haiku-4-5]
+      model: claude-opus-4-1
+'@
+  # The same block after task 11: each model replaced by the newest of its family, and a
+  # match: {} catch-all added last with only enforceAvailableModels.
+  $script:managed = @'
+policies:
+  - match: { groups: [contractors] }
+    cli:
+      availableModels: [claude-sonnet-4-8]
+      permissions: { deny: ["WebFetch", "WebSearch"] }
+  - match: { groups: [platform-team] }
+    cli:
+      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]
+      model: claude-opus-4-8
+  - match: {}
+    cli:
+      enforceAvailableModels: true
+'@
 }
 
 Describe 'config/validate.ps1' {
@@ -144,6 +186,95 @@ Describe 'config/validate.ps1' {
       '  userinfo_fallback: null                # G8' = '  userinfo_fallback: true                # G8'
     }
     $r.ExitCode | Should -Be 0 -Because $r.Output
+  }
+
+  Context 'with config/managed-settings.yaml (task 11)' {
+    It 'passes the GCP build''s policies with their models replaced and a catch-all added' {
+      $r = Invoke-Validate -Managed $managed -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 0 -Because $r.Output
+    }
+
+    It 'rejects a policy''s availableModels entry older than 4.7' {
+      $r = Invoke-Validate -Managed (Edit-Text $managed @{ 'availableModels: [claude-sonnet-4-8]' = 'availableModels: [claude-sonnet-4-5]' } 'managed') -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape('Not valid models: managed policy 1: claude-sonnet-4-5.'))
+    }
+
+    It 'rejects an old model or default model, under code as well as cli' {
+      $text = Edit-Text $managed @{
+        "    cli:`n      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]`n      model: claude-opus-4-8`n" =
+        "    code:`n      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]`n      model: claude-opus-4-1`n      env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-haiku-4-5 }`n"
+      } 'managed'
+      $r = Invoke-Validate -Managed $text -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape('Not valid models: managed policy 2: claude-haiku-4-5; managed policy 2: claude-opus-4-1.'))
+    }
+
+    It 'accepts the aliases opus, sonnet, haiku, and fable, which resolve to checked models, and no other alias' {
+      $aliases = Edit-Text $managed @{
+        "      availableModels: [claude-opus-4-8, claude-sonnet-4-8, claude-haiku-5-5]`n      model: claude-opus-4-8`n" =
+        "      availableModels: [opus, sonnet, haiku, fable]`n      model: sonnet`n"
+      } 'managed'
+      $r = Invoke-Validate -Managed $aliases -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 0 -Because $r.Output
+      $r = Invoke-Validate -Managed ($aliases.Replace('model: sonnet', 'model: opusplan')) -GcpBuild $gcpBuild
+      $r.Output | Should -Match ([regex]::Escape('Not valid models: managed policy 2: opusplan.'))
+    }
+
+    It 'rejects policies with no match: {} catch-all' {
+      $r = Invoke-Validate -Managed (Edit-Text $managed @{ "`n  - match: {}`n    cli:`n      enforceAvailableModels: true" = '' } 'managed') -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape('managed-settings.yaml has no match: {} catch-all policy.'))
+    }
+
+    It 'rejects a catch-all that isn''t the last policy, which would hide every policy after it' {
+      $text = Edit-Text $managed ([ordered] @{
+        "`n  - match: {}`n    cli:`n      enforceAvailableModels: true" = ''
+        "policies:`n" = "policies:`n  - match: {}`n    cli:`n      enforceAvailableModels: true`n"
+      }) 'managed'
+      $r = Invoke-Validate -Managed $text -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape("managed-settings.yaml's match: {} catch-all must be the last policy, and the only one, because the gateway uses the first policy a developer matches. It's policy 1 of 3."))
+    }
+
+    It 'rejects a catch-all that doesn''t set enforceAvailableModels: true' {
+      $r = Invoke-Validate -Managed (Edit-Text $managed @{ 'enforceAvailableModels: true' = 'enforceAvailableModels: false' } 'managed') -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape("managed-settings.yaml's match: {} catch-all must set enforceAvailableModels: true (Requirement 5.10)."))
+    }
+
+    It 'rejects managed-settings.yaml without the GCP build''s copy next to it' {
+      $r = Invoke-Validate -Managed $managed
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape("managed-settings.yaml needs managed-settings.gcp-build.yaml next to it: the GCP build's managed block, copied unchanged."))
+    }
+
+    It 'rejects an added catch-all that sets more than enforceAvailableModels and the default-model and content-logging env values, naming each extra key' {
+      $text = Edit-Text $managed @{
+        "      enforceAvailableModels: true" = (
+          "      enforceAvailableModels: true`n      availableModels: [claude-opus-4-8]`n      permissions: { allow: [Bash] }`n" +
+          "      env: { ANTHROPIC_DEFAULT_OPUS_MODEL: claude-opus-4-8, OTEL_LOG_USER_PROMPTS: `"0`", DISABLE_TELEMETRY: `"1`" }`n" +
+          "    desktop: {}")
+      } 'managed'
+      $r = Invoke-Validate -Managed $text -GcpBuild $gcpBuild
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape(
+          "managed-settings.yaml's match: {} catch-all was added, because the GCP build has none, so it must set only enforceAvailableModels, " +
+          'and in env only the ANTHROPIC_DEFAULT_*_MODEL and OTEL_LOG_* values (Requirement 5.13). It also sets: cli.availableModels, ' +
+          'cli.env.DISABLE_TELEMETRY, cli.permissions, desktop.'))
+    }
+
+    It 'keeps the GCP build''s own catch-all as it is, whatever it sets (Requirement 6.5)' {
+      $own = "`n  - match: {}`n    cli:`n      availableModels: [claude-sonnet-4-5]`n      permissions: { deny: [`"WebFetch`"] }"
+      $r = Invoke-Validate -Managed (Edit-Text $managed @{ "`n  - match: {}`n    cli:`n      enforceAvailableModels: true" = $own.Replace('claude-sonnet-4-5', 'claude-sonnet-4-8') + "`n      enforceAvailableModels: true" } 'managed') -GcpBuild ($gcpBuild + $own)
+      $r.ExitCode | Should -Be 0 -Because $r.Output
+    }
+
+    It 'lists managed-settings.yaml as pending until it exists, and still passes' {
+      $r = Invoke-Validate
+      $r.ExitCode | Should -Be 0 -Because $r.Output
+      $r.Output | Should -Match ([regex]::Escape("PENDING managed-settings.yaml doesn't exist yet."))
+    }
   }
 
   It 'accepts "" for each OIDC setting the GCP build doesn''t set' {

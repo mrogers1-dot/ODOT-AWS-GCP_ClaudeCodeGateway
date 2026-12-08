@@ -55,6 +55,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 - A network check that tests the whole network path and reports which part of the Netops request is still missing. This check found the current blocker.
 - **December 3:** An environment check that confirms a deployed environment works from a state workstation. It checks that the gateway's name resolves only to private addresses, that the security certificate is Amazon's and trusted, and that the gateway is running with the right settings and can write to its database. A certificate replaced by Netskope's would fail. It also checks that Amazon Bedrock's prompt logging is off, and that the right number of servers and database copies are running. It shares its common code with the network check. Run today, both environments pass the name, certificate, and logging checks, and fail the rest because the gateway isn't deployed yet.
 - **December 8:** Added a check to the environment check that Production's load balancer answers in both zones, with the trusted certificate in each. That's what lets Production keep running if one zone fails, and AWS doesn't set it up until servers register in each zone. Run today, Production fails it as expected, with only one zone answering so far.
+- **December 8:** A check for the GCP build's managed settings, written before the file arrives. That file decides which Claude models and settings each group of developers gets. The check confirms that every model is Claude 4.7 or later, and that a default policy covering every developer comes last, where it can't override the group rules. It also confirms that a default policy I add grants nothing beyond what developers already get. To tell which policies came from the GCP build, an unchanged copy of its file is kept beside ours. When the file arrives, the check will show exactly what needs changing.
 - Handoff documents for the GCP team, the identity provider administrators, DOT Netops, and DNS. Each one has the exact values and steps that team needs.
 - **December 3:** The developer setup guide and the operations runbook. The guide covers the Claude Code version, the settings file that points Claude Code at the gateway, each environment's certificate fingerprint, proxies, and Netskope. ODOT hasn't decided how to deliver that settings file to machines, so for now it's copied by hand, and testers get their own copy that points at Development. The runbook covers releases, Production change control, upgrades, replacing each secret, certificate renewal, scaling, replacing the database, rebuilding and removing an environment, and recovery. Tests check both documents against the project's settings and code. One runbook step, replacing the database password, waits to be tried in Development once it's deployed.
 - **December 3:** Changed how the gateway stores its sign-in signing key, so the key can be replaced without signing every developer out.
@@ -62,7 +63,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 
 ### Quality and record keeping
 
-- About 600 automated tests: 112 Terraform tests and 486 PowerShell tests. They run on a laptop without AWS access, after every change.
+- About 610 automated tests: 112 Terraform tests and 497 PowerShell tests. They run on a laptop without AWS access, after every change.
 - Every test was written to fail first. Each one was then checked against deliberate mistakes to prove it catches them.
 - Every Terraform change to AWS was applied only after its plan was reviewed.
 - A dated changelog records every change and decision.
@@ -100,7 +101,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 
 ## What happens after the blockers clear
 
-1. Build the gateway image from the GCP build's Dockerfile.
+1. Build the gateway image from the GCP build's Dockerfile, and copy in its managed settings, fixing what the new check flags.
 2. Prove in Development that the gateway can sign in to Google Cloud from AWS.
 3. Deploy Development, and confirm it with the environment check. Then test sign-in, models, that no prompt text reaches the logs, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
 4. Deploy Production, and confirm it with the environment check, which now includes its load balancer answering in both zones. Then run resilience tests (losing a server, a zone, or the primary database) and a restore drill.
@@ -127,7 +128,7 @@ No go-live date is set yet. It depends on when the blockers clear.
 Kiro is an AI coding assistant that runs in my editor. On this project, I set the direction, made the decisions, reviewed the work, and ran each change against AWS. Kiro did the research, drafted the documents, and wrote the code and tests. Specifically, Kiro:
 
 - Turned the original request, together with Anthropic's, AWS's, and Google's documentation, into the requirements, design, and build plan, and kept them current as the build settled details.
-- Wrote about 2,300 lines of Terraform in 40 files, the scripts, and the roughly 600 tests, writing each test before the code it checks.
+- Wrote about 2,300 lines of Terraform in 40 files, the scripts, and the roughly 610 tests, writing each test before the code it checks.
 - Surveyed the AWS account and the shared network without changing anything, which answered most of the Netops questions without a meeting.
 - Wrote the handoff documents for the other teams, the developer setup guide, and the runbook. Tests check their values against the project's settings, so the documents can't drift out of date.
 - Diagnosed the current network blocker from AWS network logs. As a result, the Netops request names the exact missing piece.
