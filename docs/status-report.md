@@ -46,6 +46,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 - **November 27:** Built and published the token-refresher image, a small helper container that keeps the gateway's Google credentials current. Its vulnerability scan found nothing.
 - **December 3:** Created both environments' security certificates and the load balancers developers will connect to. AWS renews the certificates automatically.
 - **December 3:** Created the DNS records. `claude-gateway.internal.dot.state.oh.us` and `claude-gateway-dev.internal.dot.state.oh.us` now resolve on the state network, and HTTPS to both works from a state workstation. Both return "503 Service Unavailable" until the gateway itself is deployed behind them.
+- **December 8:** Got the Amazon Bedrock backup ready. Seven of the ten Claude models we can offer each answered a test request through Bedrock, so the backup can serve them. A policy set for the whole AWS organization our account belongs to blocks the other three, the Fable models. If the GCP build's model list includes Fable, I'll ask the organization's administrators to allow it before go-live, so the backup covers every model developers can use. Otherwise nothing more is needed.
 - **December 8:** Answered the question about the load balancers' zones. Both load balancers are set up for two Availability Zones, but AWS had placed each one in only one zone. A short test showed that AWS adds a zone once a server is registered there behind the load balancer, and keeps it after the server is removed. Development's load balancer now runs in both zones, and a state workstation reaches it in both. Production's will get its second zone when its servers start, and I'll confirm it then. No AWS Support case is needed.
 
 ### Written and tested, ready to deploy
@@ -105,7 +106,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 2. Prove in Development that the gateway can sign in to Google Cloud from AWS.
 3. Deploy Development, and confirm it with the environment check. Then test sign-in, models, that no prompt text reaches the logs, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
 4. Deploy Production, and confirm it with the environment check, which now includes its load balancer answering in both zones. Then run resilience tests (losing a server, a zone, or the primary database) and a restore drill.
-5. Work through the go-live checklist, then review after two weeks of use.
+5. Work through the go-live checklist, which includes confirming the Bedrock backup answers on every model developers get, then review after two weeks of use.
 
 No go-live date is set yet. It depends on when the blockers clear.
 
