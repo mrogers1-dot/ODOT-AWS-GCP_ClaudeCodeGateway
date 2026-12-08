@@ -23,6 +23,10 @@ The project has no releases yet, so entries are grouped by date. Dates before No
 
 - The README's Open items table had a stray third cell on its AWS row, the old Requirements review row's text about the EARS check, left over from an earlier edit. It's removed; the repository layout still names `check-ears.ps1`.
 
+### Decided
+
+- Netskope reading operators' AWS traffic is an accepted risk, which settles task 14's decision before Development's full apply. On December 8, 2026 every AWS endpoint tested from the admin workstation presented Netskope's certificate: IAM Identity Center sign-in (`portal.sso` and `oidc` in us-east-2), `signin.aws.amazon.com`, the console, STS, Secrets Manager, and RDS. So the JWT keys and database password the apply sends, and the OIDC client secret typed afterward, pass through it readable. So do the operator's sign-in token and `AdministratorAccess` credentials, which can read every secret in the account, so an exception for Secrets Manager and RDS alone wouldn't remove the exposure, and none is asked for. If Netskope is found to keep request contents, ask its administrators for a do-not-decrypt exception for AWS's endpoints, then rotate all three secrets with the runbook's procedures. The design's Risks table, the requirements' Confirmed environment (TLS inspection), task 14, and the README's Key decisions say so.
+
 ## 2026-12-07
 
 ### Added

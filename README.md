@@ -132,6 +132,7 @@ The files under `infra/`, `images/`, and `docs/` follow the design's layout. Sti
 | Bedrock fallback | On in both environments, US inference profiles only, with a warning alert whenever it serves a request. While it's on, a Google token failure alerts but doesn't take tasks down. Set `bedrock.enabled: false` to turn it off | Design D11, Requirements 5.14–5.16, 9.11, 9.12 |
 | Session length | 1 hour | Requirement 6.6 |
 | Production change control | Operators with `AdministratorAccess`, after plan review and Development verification. A pipeline with approvals is deferred | Requirement 8.10 |
+| Netskope on operators' workstations | Accepted. Netskope decrypts all AWS traffic from the workstation, including sign-in and the secret values an apply sends or an operator enters. Terraform state holds no secret value. If Netskope keeps request contents, ask for an exception and rotate the secrets | Design, Risks |
 | Image security | Amazon Inspector continuous scanning, alerts on Critical and High findings, and a promotion block. Any future language-package installs go through the ODOT Socket Firewall | Requirements 8.11–8.14 |
 | Recovery | Restore Production within 1 hour in us-east-2. A region-wide outage is out of scope | Requirement 15 |
 | Spend limits | None. Vertex AI spend is reviewed from the monthly GCP bill | Requirement 12.4 |
