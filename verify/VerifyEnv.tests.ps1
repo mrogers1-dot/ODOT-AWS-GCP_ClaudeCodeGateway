@@ -173,6 +173,11 @@ Describe 'Get-TlsCertificate' {
   It 'reports a name mismatch when the certificate doesn''t name the host' {
     (Get-TlsCertificate -HostName '127.0.0.1' -Port $tlsPort).PolicyErrors | Should -Match 'RemoteCertificateNameMismatch'
   }
+  It 'connects to -Address, one load balancer node, and checks the certificate against the hostname' {
+    $c = Get-TlsCertificate -HostName 'localhost' -Address '127.0.0.1' -Port $tlsPort
+    $c.Error | Should -BeNullOrEmpty
+    $c.PolicyErrors | Should -Be 'RemoteCertificateChainErrors'
+  }
 
   It 'reports why it couldn''t connect' {
     $c = Get-TlsCertificate -HostName '127.0.0.1' -Port 1
@@ -483,6 +488,42 @@ Describe 'Get-TargetHealthCheck' {
     $checks[0].Passed | Should -BeFalse
     $checks[0].Check | Should -Match 'at least 2 healthy gateway tasks'
     $checks[0].Detail | Should -Be 'TargetGroupNotFound'
+  }
+}
+
+Describe 'Get-LoadBalancerZoneCheck' {
+  BeforeAll {
+    $script:albZones = @(
+      [pscustomobject] @{ id = 'use2-az1'; subnets = [pscustomobject] @{ alb = '10.231.230.128/26' } }
+      [pscustomobject] @{ id = 'use2-az2'; subnets = [pscustomobject] @{ alb = '10.231.231.128/26' } }
+    )
+    # One address the hostname resolves to, and what Get-TlsCertificate read from it.
+    function New-Node([string] $Ip, [string] $PolicyErrors = 'None', [string] $Failure) {
+      [pscustomobject] @{
+        Ip          = $Ip
+        Certificate = [pscustomobject] @{ Subject = "CN=$devHost"; PolicyErrors = $(if (-not $Failure) { $PolicyErrors }); Error = $(if ($Failure) { $Failure }) }
+      }
+    }
+  }
+
+  It 'passes a node in each Availability Zone that answers with a certificate Windows trusts for the hostname' {
+    $check = Get-LoadBalancerZoneCheck -Node @((New-Node '10.231.230.184'), (New-Node '10.231.231.162')) -AvailabilityZone $albZones
+    $check.Item | Should -Be 'Req 1.7'
+    $check.Passed | Should -BeTrue -Because $check.Detail
+    $check.Detail | Should -Be 'use2-az1: 10.231.230.184; use2-az2: 10.231.231.162'
+  }
+
+  It 'fails a zone with no node, as Production''s load balancer had until its tasks registered' {
+    $check = Get-LoadBalancerZoneCheck -Node @(New-Node '10.231.230.146') -AvailabilityZone $albZones
+    $check.Passed | Should -BeFalse
+    $check.Detail | Should -Be 'none in use2-az2; use2-az1: 10.231.230.146'
+  }
+
+  It 'fails a node that doesn''t answer HTTPS, or answers with a certificate Windows doesn''t trust for the hostname, and says why' {
+    $check = Get-LoadBalancerZoneCheck -Node @((New-Node '10.231.230.184' -Failure 'no answer on port 443 in 10 s'), (New-Node '10.231.231.162' 'RemoteCertificateChainErrors')) -AvailabilityZone $albZones
+    $check.Passed | Should -BeFalse
+    $check.Detail | Should -Be ('none in use2-az1, use2-az2; 10.231.230.184 didn''t answer: no answer on port 443 in 10 s; ' +
+      '10.231.231.162 answered with a certificate Windows doesn''t accept for the hostname: RemoteCertificateChainErrors')
   }
 }
 

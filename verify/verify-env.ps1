@@ -17,6 +17,9 @@
 #     tasks behind the load balancer, in every Availability Zone when the minimum is two or
 #     more (Requirement 3.3), and the database Multi-AZ when database.multi_az says so
 #     (Requirement 4.1).
+#   - Requirement 1.7, when the minimum is two or more: every address the hostname resolves
+#     to answers with a certificate Windows trusts for the hostname, with one in each
+#     Availability Zone's load balancer subnet.
 # Every check runs even when an earlier one fails. The HTTPS requests use no proxy and
 # follow no redirect, as Claude Code does once the hostname is in NO_PROXY.
 #
@@ -88,6 +91,17 @@ try {
   $targetArgs.Problem = $_.Exception.Message
 }
 Add-Check (Get-TargetHealthCheck @targetArgs)
+
+# Requirement 1.7, where the tasks must be in every Availability Zone: each address the
+# hostname resolves to, a load balancer node, answers with the trusted certificate. ELB
+# creates a zone's node only once a target is registered there (requirements, Confirmed
+# environment, Load balancers).
+if ([int] $e.gateway.min_tasks -ge 2) {
+  # A hostname that doesn't resolve leaves no node; the DNS check above says why.
+  $addresses = try { @(Get-HostAddress -HostName $hostName) } catch { @() }
+  $nodes = @($addresses | ForEach-Object { [pscustomobject] @{ Ip = $_; Certificate = Get-TlsCertificate -HostName $hostName -Address $_ } })
+  Add-Check (Get-LoadBalancerZoneCheck -Node $nodes -AvailabilityZone @($s.network.availability_zones))
+}
 
 # The database. Not found is a result; any other error is a problem reading it.
 $databaseArgs = @{ Identifier = $name; MultiAz = [bool] $e.database.multi_az }

@@ -4,6 +4,25 @@ This file records every notable change to this project, newest first. It's based
 
 The project has no releases yet, so entries are grouped by date. Dates before November 23, 2026 come from file history. Work between November 9 and November 16 can't be dated more precisely, so it's grouped under November 16.
 
+## 2026-12-08
+
+### Added
+
+- Requirement 1.7 (135 acceptance criteria): in Production, the hostname resolves to a load balancer node in each Availability Zone, and each answers HTTPS from the state network with the trusted certificate. Requirement 1.1 only said the load balancer is deployed into both zones' subnets, and today showed that enabling a zone doesn't create its node. Task 18 covers it, and the design's verification step 4 says so.
+- `verify/verify-env.ps1` checks Requirement 1.7 when `gateway.min_tasks` is two or more, as in Production: it connects to each address the hostname resolves to, and checks that Windows trusts that node's certificate for the hostname. It passes when each zone's load balancer subnet has such a node, and otherwise names the zone with none and why each other node failed. `Get-LoadBalancerZoneCheck` in `verify/VerifyEnv.psm1` holds the logic. Its three tests, and the script's two, each failed first, and two deliberate mistakes in the script were each caught: running the check in Development, and reaching each node through the hostname instead of its own address. Run against Production the same day, it failed as expected, with "none in use2-az2; use2-az1: 10.231.230.146" (6 of 12 checks passed). Development, whose minimum is one task, still runs 10 checks.
+
+### Changed
+
+- `Get-TlsCertificate` in `verify/VerifyEnv.psm1` takes `-Address`, which connects to that address, one load balancer node, and still checks the certificate against the hostname. Its test failed first.
+- `Get-HostAddress` in `verify/VerifyEnv.psm1` returns the addresses a hostname resolves to, from DNS itself, skipping the hosts file. `verify/verify-env.ps1` and `verify/find-marker.ps1` both use it, instead of each filtering `Resolve-DnsName`'s answers. Their tests passed unchanged.
+
+- The load balancers' missing us-east-2b nodes are explained, so no AWS Support case is planned. Both load balancers are enabled in both Availability Zones, but each had only a us-east-2a node from December 3. Read-only checks found nothing wrong: the two load balancer subnets are set up alike, the us-east-2b one has 59 free addresses, AWS Health shows no issue in us-east-2, and CloudTrail shows ELB created only the two us-east-2a network interfaces, with no failed call. A placeholder IP target, `10.231.231.100` on port 8080 in the us-east-2b app subnet, was then registered in Development's target group at 12:22 PM Eastern. Within a minute ELB created Development's us-east-2b node, `10.231.231.162`, and within 2 minutes the load balancer's DNS name returned both nodes. The target was deregistered at 12:24 PM, and the node and both DNS answers were still there 12 minutes later. So ELB appears to create a zone's node once a target is registered. Production's load balancer still has only its us-east-2a node, and should get its us-east-2b node when its tasks register; task 18 now checks that it does.
+- HTTPS from the admin workstation reached Development's new us-east-2b node and got its `503`, with the source translated to `10.226.90.193`, and the node's flow logs show the connections accepted both ways. So the state network reaches both load balancer subnets (N3 items 2 and 4). The README, the requirements' Confirmed environment, `docs/handoff-netops.md`'s status section, task 6, and `docs/status-report.md` say so.
+
+### Fixed
+
+- The README's Open items table had a stray third cell on its AWS row, the old Requirements review row's text about the EARS check, left over from an earlier edit. It's removed; the repository layout still names `check-ears.ps1`.
+
 ## 2026-12-07
 
 ### Added

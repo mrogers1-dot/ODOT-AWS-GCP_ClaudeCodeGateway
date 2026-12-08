@@ -182,8 +182,9 @@ Describe 'verify/verify-env.ps1' {
       $r.Output | Should -Match 'PASS \[Step 6\] POST /oauth/device_authorization returns a user_code and verification_uri'
       $r.Output | Should -Match 'PASS \[Req 3\.3\] at least 2 healthy gateway tasks'
       $r.Output | Should -Match 'PASS \[Req 3\.3\] the healthy tasks are in every Availability Zone: use2-az1: 10\.231\.230\.21; use2-az2: 10\.231\.231\.37'
+      $r.Output | Should -Match 'PASS \[Req 1\.7\] the load balancer answers HTTPS in every Availability Zone: use2-az1: 10\.231\.230\.184; use2-az2: 10\.231\.231\.150'
       $r.Output | Should -Match 'PASS \[Req 4\.1\] the database claude-gateway-prod is Multi-AZ: available in us-east-2a, standby in us-east-2b'
-      $r.Output | Should -Match 'PASS every check passed \(11\)'
+      $r.Output | Should -Match 'PASS every check passed \(12\)'
     }
 
     It 'fails Production when its two tasks are in one zone and its database is Single-AZ' {
@@ -194,6 +195,21 @@ Describe 'verify/verify-env.ps1' {
       $r.ExitCode | Should -Be 1 -Because $r.Output
       $r.Output | Should -Match 'FAIL \[Req 3\.3\] the healthy tasks are in every Availability Zone: none in use2-az2'
       $r.Output | Should -Match 'FAIL \[Req 4\.1\] the database claude-gateway-prod is Multi-AZ'
+    }
+
+    It 'fails Production while its hostname resolves to a load balancer node in one zone only, checking each node at its own address' {
+      $global:VeStub = New-Stub 'prod'
+      $global:VeStub.Dns.A = @($global:VeStub.Dns.A[0], (New-DnsRecord $albs.prod 'A' '10.231.230.146'))
+      $r = Invoke-Check 'prod'
+      $r.ExitCode | Should -Be 1 -Because $r.Output
+      $r.Output | Should -Match 'FAIL \[Req 1\.7\] the load balancer answers HTTPS in every Availability Zone: none in use2-az2; use2-az1: 10\.231\.230\.146'
+      Should -Invoke Get-TlsCertificate -Times 1 -Exactly -ParameterFilter { $HostName -eq $hosts.prod -and $Address -eq '10.231.230.146' }
+    }
+
+    It 'doesn''t check the load balancer''s zones in Development, whose one task is in one zone' {
+      $r = Invoke-Check 'dev'
+      $r.Output | Should -Not -Match 'Req 1\.7'
+      Should -Invoke Get-TlsCertificate -Times 0 -Exactly -ParameterFilter { $Address }
     }
 
     It 'checks only the environment it''s given' {

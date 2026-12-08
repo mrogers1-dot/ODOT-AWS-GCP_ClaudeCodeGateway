@@ -70,8 +70,7 @@ $control = New-ControlMarker
 $nodes = @()
 $controlProblem = $null
 try {
-  $nodes = @(Resolve-DnsName -Name $hostName -Type A -DnsOnly -NoHostsFile -ErrorAction Stop |
-      Where-Object { $_.Section -eq 'Answer' -and $_.Type -eq 'A' } | ForEach-Object IPAddress | Sort-Object -Unique)
+  $nodes = @(Get-HostAddress -HostName $hostName)
   if ($nodes.Count -eq 0) { $controlProblem = "$hostName has no A record, so no control request could be sent" }
 } catch {
   $controlProblem = "$hostName didn't resolve, so no control request could be sent: $($_.Exception.Message)"

@@ -64,15 +64,23 @@ function Get-DnsCheck {
   }
 }
 
+# The IPv4 addresses $HostName resolves to, from DNS itself, skipping the hosts file: one
+# per load balancer node in service. Throws with DNS's message when there's no answer.
+function Get-HostAddress([Parameter(Mandatory)] [string] $HostName) {
+  @(Resolve-DnsName -Name $HostName -Type A -DnsOnly -NoHostsFile -ErrorAction Stop |
+      Where-Object { $_.Section -eq 'Answer' -and $_.Type -eq 'A' } | ForEach-Object IPAddress | Sort-Object -Unique)
+}
+
 # Connects to $HostName on $Port and reads the certificate it presents, and what Windows
 # makes of it: PolicyErrors is None when Windows trusts the chain and the certificate names
 # the host. It doesn't use a proxy, as Claude Code doesn't once the host is in NO_PROXY.
-# Error says why there's no certificate.
-function Get-TlsCertificate([Parameter(Mandatory)] [string] $HostName, [int] $Port = 443, [int] $TimeoutSeconds = 10) {
+# -Address connects to that address instead, such as one load balancer node, and still
+# checks the certificate against $HostName. Error says why there's no certificate.
+function Get-TlsCertificate([Parameter(Mandatory)] [string] $HostName, [string] $Address, [int] $Port = 443, [int] $TimeoutSeconds = 10) {
   $client = [Net.Sockets.TcpClient]::new()
   $ssl = $null
   try {
-    if (-not $client.ConnectAsync($HostName, $Port).Wait([TimeSpan]::FromSeconds($TimeoutSeconds))) {
+    if (-not $client.ConnectAsync($(if ($Address) { $Address } else { $HostName }), $Port).Wait([TimeSpan]::FromSeconds($TimeoutSeconds))) {
       throw "no answer on port $Port in $TimeoutSeconds s"
     }
     $client.ReceiveTimeout = $TimeoutSeconds * 1000
@@ -263,6 +271,30 @@ function Get-TargetHealthCheck {
   else { New-Check 'Req 3.3' 'the healthy tasks are in every Availability Zone' $true $detail }
 }
 
+# Requirement 1.7: the load balancer answers HTTPS in every Availability Zone. Each node is
+# an address the hostname resolves to (Ip) and what Get-TlsCertificate read from it
+# (Certificate); a node counts for the zone whose load balancer subnet holds its address.
+function Get-LoadBalancerZoneCheck {
+  param(
+    [AllowEmptyCollection()] [object[]] $Node,
+    [Parameter(Mandatory)] [object[]] $AvailabilityZone
+  )
+  $nodes = @($Node | Where-Object { $_ })
+  $answering = @($nodes | Where-Object { -not $_.Certificate.Error -and "$($_.Certificate.PolicyErrors)" -eq 'None' })
+  $byZone = @(foreach ($zone in $AvailabilityZone) {
+      [pscustomobject] @{ Id = $zone.id; Nodes = @($answering | Where-Object { Test-InCidr $_.Ip $zone.subnets.alb } | ForEach-Object Ip) }
+    })
+  $empty = @($byZone | Where-Object { $_.Nodes.Count -eq 0 } | ForEach-Object Id)
+  $why = @(foreach ($n in @($nodes | Where-Object { $_ -notin $answering })) {
+      if ($n.Certificate.Error) { "$($n.Ip) didn't answer: $($n.Certificate.Error)" }
+      else { "$($n.Ip) answered with a certificate Windows doesn't accept for the hostname: $($n.Certificate.PolicyErrors)" }
+    })
+  $detail = @(@($byZone | Where-Object { $_.Nodes.Count -gt 0 } | ForEach-Object { "$($_.Id): $($_.Nodes -join ', ')" }) + $why) -join '; '
+  $check = 'the load balancer answers HTTPS in every Availability Zone'
+  if ($empty.Count -gt 0) { New-Check 'Req 1.7' $check $false "none in $($empty -join ', ')$(if ($detail) { "; $detail" })" }
+  else { New-Check 'Req 1.7' $check $true $detail }
+}
+
 # The database, from aws rds describe-db-instances: Multi-AZ or not, as the settings say
 # (Requirement 4.1 for Production). $Instance is $null when there's no such database, and
 # $Problem says why it couldn't be read.
@@ -275,5 +307,5 @@ function Get-DatabaseCheck([object] $Instance, [Parameter(Mandatory)] [string] $
   New-Check $item $check ([bool] $Instance.MultiAZ -eq $MultiAz) $detail
 }
 
-Export-ModuleMember -Function Get-DnsCheck, Get-TlsCertificate, Get-CertificateCheck, Invoke-GatewayRequest, Get-DiscoveryCheck,
-  Get-DeviceAuthorizationCheck, Get-InvocationLoggingCheck, Get-TargetHealthCheck, Get-DatabaseCheck
+Export-ModuleMember -Function Get-DnsCheck, Get-HostAddress, Get-TlsCertificate, Get-CertificateCheck, Invoke-GatewayRequest, Get-DiscoveryCheck,
+  Get-DeviceAuthorizationCheck, Get-InvocationLoggingCheck, Get-TargetHealthCheck, Get-LoadBalancerZoneCheck, Get-DatabaseCheck
