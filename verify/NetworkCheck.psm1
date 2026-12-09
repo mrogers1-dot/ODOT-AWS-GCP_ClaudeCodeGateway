@@ -50,6 +50,8 @@ function Get-NetworkCheckUrl([string] $OidcIssuer) {
 # container runs $Script with sh -c, as user 65532 on a read-only root filesystem like the
 # gateway's containers (Requirement 8.8). Port 443 is below 1024, so the task lowers
 # net.ipv4.ip_unprivileged_port_start to 443 for that user to listen on it.
+# The federation spike reuses it with its own -ContainerName, a -TaskRoleArn, and
+# -ListenPort 0, which leaves the listener out.
 function New-NetworkCheckTaskDefinition {
   param(
     [Parameter(Mandatory)] [string] $Family,
@@ -59,41 +61,47 @@ function New-NetworkCheckTaskDefinition {
     [Parameter(Mandatory)] [string] $Region,
     [Parameter(Mandatory)] [string] $Script,
     [hashtable] $Environment = @{},
-    [hashtable] $Tags = @{}
+    [hashtable] $Tags = @{},
+    [string] $ContainerName = 'network-check',
+    [string] $TaskRoleArn,
+    [int] $ListenPort = 443
   )
-  [ordered] @{
+  $container = [ordered] @{
+    name                   = $ContainerName
+    image                  = $Image
+    essential              = $true
+    user                   = '65532:65532'
+    readonlyRootFilesystem = $true
+    entryPoint             = @('/bin/sh', '-c')
+    command                = @($Script)
+    environment            = @($Environment.Keys | Sort-Object | ForEach-Object { [ordered] @{ name = $_; value = [string] $Environment[$_] } })
+  }
+  if ($ListenPort -gt 0) {
+    $container.portMappings = @([ordered] @{ containerPort = $ListenPort; protocol = 'tcp' })
+    $container.systemControls = @([ordered] @{ namespace = 'net.ipv4.ip_unprivileged_port_start'; value = "$ListenPort" })
+  }
+  $container.stopTimeout = 10
+  $container.logConfiguration = [ordered] @{
+    logDriver = 'awslogs'
+    options   = [ordered] @{
+      'awslogs-group'         = $LogGroup
+      'awslogs-region'        = $Region
+      'awslogs-stream-prefix' = $ContainerName
+    }
+  }
+  $definition = [ordered] @{
     family                  = $Family
     requiresCompatibilities = @('FARGATE')
     networkMode             = 'awsvpc'
     cpu                     = '256'
     memory                  = '512'
     executionRoleArn        = $ExecutionRoleArn
-    runtimePlatform         = [ordered] @{ operatingSystemFamily = 'LINUX'; cpuArchitecture = 'X86_64' }
-    containerDefinitions    = @(
-      [ordered] @{
-        name                   = 'network-check'
-        image                  = $Image
-        essential              = $true
-        user                   = '65532:65532'
-        readonlyRootFilesystem = $true
-        entryPoint             = @('/bin/sh', '-c')
-        command                = @($Script)
-        environment            = @($Environment.Keys | Sort-Object | ForEach-Object { [ordered] @{ name = $_; value = [string] $Environment[$_] } })
-        portMappings           = @([ordered] @{ containerPort = 443; protocol = 'tcp' })
-        systemControls         = @([ordered] @{ namespace = 'net.ipv4.ip_unprivileged_port_start'; value = '443' })
-        stopTimeout            = 10
-        logConfiguration       = [ordered] @{
-          logDriver = 'awslogs'
-          options   = [ordered] @{
-            'awslogs-group'         = $LogGroup
-            'awslogs-region'        = $Region
-            'awslogs-stream-prefix' = 'network-check'
-          }
-        }
-      }
-    )
-    tags                    = @($Tags.Keys | Sort-Object | ForEach-Object { [ordered] @{ key = $_; value = [string] $Tags[$_] } })
   }
+  if ($TaskRoleArn) { $definition.taskRoleArn = $TaskRoleArn }
+  $definition.runtimePlatform = [ordered] @{ operatingSystemFamily = 'LINUX'; cpuArchitecture = 'X86_64' }
+  $definition.containerDefinitions = @($container)
+  $definition.tags = @($Tags.Keys | Sort-Object | ForEach-Object { [ordered] @{ key = $_; value = [string] $Tags[$_] } })
+  $definition
 }
 
 # Reads the task's log lines (verify/network-check.sh): each RESULT line as Passed, Check,
