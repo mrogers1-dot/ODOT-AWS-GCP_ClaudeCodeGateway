@@ -24,7 +24,7 @@ Last updated December 9, 2026. Every change is recorded in [CHANGELOG.md](CHANGE
 | `infra/network` | The VPC `claude-gateway` (`vpc-0ddd1300bbf50e43d`), its 8 subnets and 4 route tables, the Transit Gateway attachment `tgw-attach-0f0dfd97dca1a604f`, the S3 gateway endpoint, the Resolver rule and Route 53 Profile associations, and flow logs | November 24, 2026 |
 | `infra/envs/dev`, in part | The network check's resources: the KMS key, log group, 3 security groups, the tasks' HTTPS egress rule, the execution role and its policy, the ECS cluster, and 3 secrets, still empty. The certificate, and the load balancer `claude-gateway-dev-alb` with its HTTPS listener, target group, security group rule, and access log bucket | December 1 and 3, 2026 |
 | `infra/envs/prod`, in part | The certificate, and the load balancer `claude-gateway-prod-alb` with its HTTPS listener, target group, security group and its rule, and access log bucket | December 3, 2026 |
-| Images | `claude-gateway-token-refresher:2.41.1-20261127-1`, with no Inspector findings | November 27, 2026 |
+| Images | `claude-gateway-token-refresher:2.41.1-20261127-1`, with no Inspector findings. Inspector stopped monitoring it about December 4, 2026, 7 days after it last ran, so task 14 rebuilds it before Development's apply | November 27, 2026 |
 
 Not built yet: the gateway image, the databases, the task roles, the task definitions and ECS services, autoscaling, the alarms, alert topics, and dashboards. Each load balancer answers `503` until its environment's full apply adds the gateway tasks. What exists costs about $36 a month, mostly the two idle load balancers.
 
@@ -82,8 +82,10 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   └── token-refresher/               The token-refresher image, its build.ps1, and its tests
 ├── docs/
 │   ├── handoff-gcp.md                 Questions and setup steps for Luke and the GCP team
+│   ├── handoff-gcp-followup.md        Follow-up email to the GCP team: what each open answer unblocks
 │   ├── handoff-idp.md                 Requests for the IdP administrators
 │   ├── handoff-netops.md              DOT Netops routing request N3, with its status
+│   ├── handoff-netops-followup.md     Follow-up email to DOT Netops on internet egress (N3 item 3)
 │   ├── handoff-dns.md                 The four DNS records, with step-by-step instructions and checks
 │   ├── handoffs.tests.ps1             Checks each handoff against the settings file and the requirements
 │   ├── status-report.md               Plain-language status for management, ready to paste into an email

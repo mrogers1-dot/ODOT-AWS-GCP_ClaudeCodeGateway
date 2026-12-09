@@ -75,6 +75,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 ## What I'm working on now
 
 - Following up with DOT Netops on internet access for our network, with test results that show where the traffic stops. See Blockers.
+- Following up with the GCP team on their answers, listing what each one unblocks, so a partial reply still moves the work forward.
 
 ## Blockers
 
@@ -107,7 +108,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 
 1. Publish the gateway image with the Claude Code version the GCP build uses, compare their Dockerfile with ours, and copy in their managed settings, fixing what the new check flags.
 2. Prove in Development that the gateway can sign in to Google Cloud from AWS, with the sign-in check that's now ready.
-3. Deploy Development, and confirm it with the environment check. Then test sign-in, models, that no prompt text reaches the logs, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
+3. Rebuild the token-refresher image just before deploying Development. AWS's vulnerability scanner stops watching an image that hasn't run for a week, and the promotion script won't send an unwatched image to Production, so the image tested in Development has to be a fresh one. Then deploy Development, and confirm it with the environment check. Then test sign-in, models, that no prompt text reaches the logs, long responses, access control, rollback, alerts, and the Bedrock backup, and try the runbook's database password replacement.
 4. Deploy Production, and confirm it with the environment check, which now includes its load balancer answering in both zones. Then run resilience tests (losing a server, a zone, or the primary database) and a restore drill.
 5. Work through the go-live checklist, which includes confirming the Bedrock backup answers on every model developers get, then review after two weeks of use.
 

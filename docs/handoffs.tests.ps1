@@ -64,6 +64,12 @@ BeforeDiscovery {
     New-Expected 'handoff-dns.md' 'the internal DNS server the load balancer CNAMEs go on' 'DOTADS06'
     New-Expected 'handoff-dns.md' 'a public DNS server the validation records go on' 'NS11', 'NS12'
     New-Expected 'handoff-dns.md' 'the Terraform output each value comes from' 'alb_dns_name', 'acm_validation_records'
+    # The follow-up emails go to the same teams, about the same open items.
+    New-Expected 'handoff-gcp-followup.md' 'an open question for the GCP team' 'G1', 'G2', 'G3', 'G4', 'G8', 'G9'
+    New-Expected 'handoff-gcp-followup.md' 'the issuer the org policy must allow' $issuer
+    New-Expected 'handoff-netops-followup.md' 'the request' 'N3'
+    New-Expected 'handoff-netops-followup.md' 'the attachment whose traffic gets no reply' $attachment
+    New-Expected 'handoff-netops-followup.md' 'the block that must reach the internet' $s.network.vpc_cidr
   )
 
   # The DNS document's hostnames, for its own checks below.
