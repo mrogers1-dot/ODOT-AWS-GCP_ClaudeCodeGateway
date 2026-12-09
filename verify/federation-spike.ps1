@@ -46,6 +46,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $root 'infra\tests\TerraformCode.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'Verify.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'FederationSpike.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'OneOffTask.psm1') -Force
 Reset-CheckResult
 
 # Every check that needs no AWS call comes first.
@@ -64,9 +65,7 @@ $spikeScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'federation-spike
 # 1. The account and the VPC.
 try {
   $null = Connect-Aws -Settings $s
-  $vpcs = @((Invoke-Aws @('ec2', 'describe-vpcs', '--filters', "Name=tag:Name,Values=$($s.network.vpc_name)")).Vpcs)
-  if ($vpcs.Count -ne 1) { throw "found $($vpcs.Count) VPCs named $($s.network.vpc_name), not 1. Apply the network stack first (task 5)." }
-  $vpcId = $vpcs[0].VpcId
+  $vpcId = Get-ProjectVpcId -Settings $s
 } catch {
   Stop-Check $_.Exception.Message
 }
@@ -82,17 +81,8 @@ terraform "-chdir=$environmentRoot" apply @targets
 if ($LASTEXITCODE -ne 0) { Stop-Check 'terraform apply failed or was cancelled. The spike created nothing else.' }
 
 try {
-  $clusters = @((Invoke-Aws @('ecs', 'describe-clusters', '--clusters', $name)).clusters | Where-Object { $_ -and $_.status -eq 'ACTIVE' })
-  if ($clusters.Count -ne 1) { throw "the ECS cluster $name isn't active." }
-  $clusterArn = $clusters[0].clusterArn
-  $serviceGroups = @((Invoke-Aws @('ec2', 'describe-security-groups', '--filters', "Name=vpc-id,Values=$vpcId", "Name=group-name,Values=$name-svc")).SecurityGroups)
-  if ($serviceGroups.Count -ne 1) { throw "the security group $name-svc isn't in $vpcId." }
-  $executionRoleArn = (Invoke-Aws @('iam', 'get-role', '--role-name', "$name-exec")).Role.Arn
+  $setup = Get-OneOffTaskSetup -Settings $s -Environment $Environment -VpcId $vpcId
   $taskRoleArn = (Invoke-Aws @('iam', 'get-role', '--role-name', "$name-task")).Role.Arn
-  # One task is enough: federation doesn't depend on the zone, and the network check
-  # covers both.
-  $subnets = @((Invoke-Aws @('ec2', 'describe-subnets', '--filters', "Name=vpc-id,Values=$vpcId", "Name=tag:Name,Values=$($s.project.name)-app-az1")).Subnets)
-  if ($subnets.Count -ne 1) { throw "the subnet $($s.project.name)-app-az1 isn't in $vpcId." }
 } catch {
   Stop-Check $_.Exception.Message
 }
@@ -100,81 +90,20 @@ try {
 # 3. The task, then the cleanup.
 $family = "$name-federation-spike"
 $tags = @{ Name = $family; Project = $s.project.tags.Project; Environment = $Environment; Owner = $s.project.tags.Owner; ManagedBy = 'verify/federation-spike.ps1' }
-$taskDefinitionArn = $null
-$task = $null
-try {
-  # Not $environment: variable names ignore case, so that would be the -Environment parameter.
-  $taskEnvironment = @{
-    GCP_TOKEN_AUDIENCE    = $in.Audience
-    OTHER_TOKEN_AUDIENCE  = $in.OtherAudience
-    GOOGLE_PROVIDER       = $in.Provider
-    SERVICE_ACCOUNT_EMAIL = $in.ServiceAccount
-    VERTEX_PROJECT_ID     = $in.VertexProject
-    VERTEX_MODEL          = $in.Model
-  }
-  $definition = New-FederationSpikeTaskDefinition -Family $family -Image $image -ExecutionRoleArn $executionRoleArn -TaskRoleArn $taskRoleArn `
-    -LogGroup "/ecs/$name" -Region $region -Script $spikeScript -Environment $taskEnvironment -Tags $tags
-  $definitionFile = Join-Path ([IO.Path]::GetTempPath()) "federation-spike-$PID-$([guid]::NewGuid().ToString('N')).json"
-  try {
-    [IO.File]::WriteAllText($definitionFile, (ConvertTo-Json $definition -Depth 10), [Text.UTF8Encoding]::new($false))
-    $taskDefinitionArn = (Invoke-Aws @('ecs', 'register-task-definition', '--cli-input-json', "file://$definitionFile")).taskDefinition.taskDefinitionArn
-  } finally {
-    Remove-Item $definitionFile -ErrorAction SilentlyContinue
-  }
-  Write-Host "Registered the temporary task definition $taskDefinitionArn."
-
-  $network = @{ awsvpcConfiguration = @{ subnets = @($subnets[0].SubnetId); securityGroups = @($serviceGroups[0].GroupId); assignPublicIp = 'DISABLED' } }
-  $run = Invoke-Aws @('ecs', 'run-task', '--cluster', $clusterArn, '--task-definition', $taskDefinitionArn, '--launch-type', 'FARGATE',
-    '--platform-version', 'LATEST', '--network-configuration', (ConvertTo-Json $network -Depth 5 -Compress), '--started-by', 'federation-spike',
-    '--propagate-tags', 'TASK_DEFINITION')
-  if (@($run.failures).Count -gt 0 -or @($run.tasks).Count -eq 0) { throw "ECS refused to run the spike task: $(ConvertTo-Json @($run.failures) -Compress)" }
-  $task = $run.tasks[0]
-
-  # The task stops on its own once its steps are done.
-  Write-Host "Waiting up to $TaskMinutes minutes for the spike task to run its steps."
-  $deadline = (Get-Date).AddMinutes($TaskMinutes)
-  while ($true) {
-    $task = @((Invoke-Aws @('ecs', 'describe-tasks', '--cluster', $clusterArn, '--tasks', $task.taskArn)).tasks)[0]
-    if ($task.lastStatus -eq 'STOPPED' -or (Get-Date) -ge $deadline) { break }
-    Start-Sleep -Seconds $PollSeconds
-  }
-  $container = @($task.containers | Where-Object name -eq 'federation-spike')[0]
-  $log = $null
-  if ($null -ne $container.exitCode) {
-    $stream = "federation-spike/federation-spike/$(($task.taskArn -split '/')[-1])"
-    $events = try { @((Invoke-Aws @('logs', 'get-log-events', '--log-group-name', "/ecs/$name", '--log-stream-name', $stream, '--start-from-head')).events) } catch { @() }
-    $log = Read-NetworkCheckLog @($events | ForEach-Object message)
-  }
-  if ($log -and $log.Done) {
-    Add-CheckResult 'Step 3' 'the spike task ran its steps' $true "exit code $($container.exitCode)"
-  } elseif ($task.lastStatus -eq 'STOPPED' -and $null -eq $container.exitCode) {
-    Add-CheckResult 'Step 3' 'the spike task ran its steps' $false (Get-TaskStopProblem -StoppedReason $task.stoppedReason -ContainerReason $container.reason)
-  } elseif ($task.lastStatus -ne 'STOPPED') {
-    Add-CheckResult 'Step 3' 'the spike task ran its steps' $false ("still $($task.lastStatus) after $TaskMinutes minutes. If it's PENDING, ECS is " +
-      'still trying to pull its image through the Transit Gateway: run the network check (task 12).')
-  } else {
-    Add-CheckResult 'Step 3' 'the spike task ran its steps' $false "it exited $($container.exitCode) with no CHECKS_DONE line in /ecs/$name"
-  }
-  foreach ($x in @($log.Results)) { if ($x) { Add-CheckResult (Get-FederationSpikeItem $x.Check) $x.Check $x.Passed $x.Detail } }
-} catch {
-  Add-CheckResult 'Step 3' 'run the spike task' $false $_.Exception.Message
-} finally {
-  Write-Host ''
-  Write-Host 'Removing the temporary resources.'
-  if ($task -and $task.lastStatus -ne 'STOPPED') {
-    try { $null = Invoke-Aws @('ecs', 'stop-task', '--cluster', $clusterArn, '--task', $task.taskArn, '--reason', 'federation spike finished') }
-    catch { Write-Host "WARN couldn't stop $($task.taskArn): $($_.Exception.Message)" }
-  }
-  if ($taskDefinitionArn) {
-    try {
-      $null = Invoke-Aws @('ecs', 'deregister-task-definition', '--task-definition', $taskDefinitionArn)
-      $null = Invoke-Aws @('ecs', 'delete-task-definitions', '--task-definitions', $taskDefinitionArn)
-      Write-Host "Deleted the temporary task definition $taskDefinitionArn."
-    } catch {
-      Write-Host "WARN couldn't delete the temporary task definition $taskDefinitionArn. $($_.Exception.Message)"
-    }
-  }
+# Not $environment: variable names ignore case, so that would be the -Environment parameter.
+$taskEnvironment = @{
+  GCP_TOKEN_AUDIENCE    = $in.Audience
+  OTHER_TOKEN_AUDIENCE  = $in.OtherAudience
+  GOOGLE_PROVIDER       = $in.Provider
+  SERVICE_ACCOUNT_EMAIL = $in.ServiceAccount
+  VERTEX_PROJECT_ID     = $in.VertexProject
+  VERTEX_MODEL          = $in.Model
 }
+$definition = New-FederationSpikeTaskDefinition -Family $family -Image $image -ExecutionRoleArn $setup.ExecutionRoleArn -TaskRoleArn $taskRoleArn `
+  -LogGroup $setup.LogGroup -Region $region -Script $spikeScript -Environment $taskEnvironment -Tags $tags
+$run = Invoke-OneOffTask -Definition $definition -Setup $setup -StartedBy 'federation-spike' -TaskMinutes $TaskMinutes -PollSeconds $PollSeconds
+Add-Check (Get-OneOffTaskCheck -Run $run -Item 'Step 3' -Check 'the spike task ran its steps')
+foreach ($x in @($run.Log.Results)) { if ($x) { Add-CheckResult (Get-FederationSpikeItem $x.Check) $x.Check $x.Passed $x.Detail } }
 
 Write-Host ''
 Complete-Check -PassMessage ("$label's task role gets AWS tokens only for its own Google provider, Google exchanges them, the task " +

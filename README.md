@@ -104,6 +104,11 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 │   ├── VerifyEnv.psm1                 The environment check's logic
 │   ├── find-marker.ps1                The marker search: no prompt text in any log (tasks 15.1 and 19.1)
 │   ├── FindMarker.psm1                The marker search's logic
+│   ├── bedrock-models.ps1             The Bedrock model check: every allowed model answers on Bedrock (tasks 14, 18, and 20)
+│   ├── BedrockModels.psm1             The Bedrock model check's logic
+│   ├── database-isolation.ps1         The database isolation check: neither environment reaches the other's database (task 19.1)
+│   ├── database-isolation.sh          What the isolation check's one-off tasks run
+│   ├── OneOffTask.psm1                Runs one one-off task and cleans up; shared by the federation spike and the isolation check
 │   └── *.tests.ps1                    Their tests
 ├── .kiro/specs/claude-gateway-aws/
 │   ├── requirements.md                Requirements, confirmed environment facts, open questions
@@ -157,7 +162,7 @@ Full wording is in the [requirements' open questions](.kiro/specs/claude-gateway
 | - | - |
 | GCP team (with Luke) | G1–G4, G8, and G9: Workload Identity Federation setup, org policy and VPC Service Controls, service accounts, which Claude models are enabled, the GCP build files, and a Development OIDC registration. G5 and G6 were answered from Google's documentation, and G7 by assuming Google's published default quotas |
 | DOT Netops | N3: one request, [`docs/handoff-netops.md`](docs/handoff-netops.md), sent on November 24, 2026, with a status section dated December 8, 2026. Done: the attachment is associated (item 1), and the state network reaches both load balancer subnets and gets replies (items 2 and 4 there; the us-east-2b subnet was first tested on December 8, 2026). Still open: internet egress from the app subnets, which gets no replies from public addresses (item 3; retested December 8, 2026, unchanged), and the source address translation to `10.226.90.193` that the load balancers see. The other Netops questions were answered from the RAM share and network tests |
-| Project owner | Send the IdP handoff (task 2) once the GCP team names the IdP administrators (G9). The GCP handoff was sent. U4: if the GCP build's models include Fable, ask the AWS organization's administrators to lift their Bedrock deny on Fable before go-live, so the fallback covers every model. Nothing is needed otherwise. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
+| Project owner | Send the IdP handoff (task 2) once the GCP team names the IdP administrators (G9). The GCP handoff was sent. U4: if the GCP build's models include one the AWS organization blocks on Bedrock, ask its administrators to unblock it before go-live, so the fallback covers every model. Two blocks are known: the service control policy's deny on Fable, and the Private Marketplace, which since December 9, 2026 refuses Haiku 5.5. Nothing is needed otherwise. U1, U2, and U3 were answered: a project-owned VPC; `Owner` is `odot-platform-team` with no `CostCenter` tag; and Bedrock is the fallback |
 | AWS | Production's load balancer has only a us-east-2a node. ELB creates a zone's node once a target is registered there, not when the zone is enabled, and removes it some time after the zone's last target is gone: on December 8, 2026 a placeholder target in us-east-2b gave Development's load balancer its us-east-2b node within a minute, and ELB deleted the node about 2 hours after the target was removed. Production must survive the loss of one zone (Requirement 1.7), so `verify/verify-env.ps1 -Environment prod` fails until Production's us-east-2b node answers, which should be once its tasks register (task 18). No AWS Support case is needed unless it doesn't appear |
 
 ## Configuration
