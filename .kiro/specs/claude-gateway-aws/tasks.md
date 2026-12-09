@@ -154,9 +154,9 @@ The design leaves these open. Each is easy to change before the task that depend
   - Done November 27, 2026: `2.41.1-20261127-1`, digest `sha256:edcf1004cedeabe0ddd1d030f6db029015dcde62bc4b3ea2720d1f957bb98b70`, one OCI image manifest. Inspector's coverage shows it `ACTIVE` (`SUCCESSFUL`), scanned 27 seconds after the push, with no findings.
   - _Requirements: 13.4_
 
-- [ ] 8. Gateway image (`images/gateway`) **(Blocked by G8: Luke's Dockerfile and pinned Claude Code version)**
+- [ ] 8. Gateway image (`images/gateway`) **(8.3 blocked by G8: the pinned Claude Code version)**
 
-- [ ] 8.1 Tests for the gateway image
+- [x] 8.1 Tests for the gateway image
   - `images/gateway/image.tests.ps1` (Pester, using Docker) checks:
     - `claude --version` in the image equals `images.claude_code_version`, which is at least 2.1.295.
     - The image's user is non-root, and the binary runs with `--read-only` and a tmpfs `/tmp`.
@@ -165,11 +165,13 @@ The design leaves these open. Each is easy to change before the task that depend
     - `build.ps1` stops when the release manifest's signature or the binary's checksum doesn't verify. The test uses a tampered checksum.
     - `build.ps1` refuses to run while `images.claude_code_version` is `null` or below 2.1.295.
   - **Red:** the tests fail with no image.
+  - Written December 9, 2026, ahead of Luke's Dockerfile. `image.tests.ps1` builds the image with `build.ps1 -NoPush` and checks it with Docker; it's skipped while Docker isn't running or `images.claude_code_version` is `null`, and takes a version for a run before the pin (its header shows how). `build.tests.ps1` covers the version and verification checks with stub `docker` and `aws`, and the release from a file: URL. `Release.tests.ps1` checks the signature logic offline, on 2.1.332's real `manifest.json` and `manifest.json.sig` in `tests/fixture-release`. Each test failed first: the image tests with no image, the build tests on the empty script, and the module's on the missing module. The tampered-checksum test pairs the genuine signed manifest with a stand-in binary. A deliberate `COPY --chmod` on the RDS bundle failed the folder-mode test.
   - _Requirements: 3.2, 4.4, 8.8_
 
-- [ ] 8.2 Write the gateway image
+- [x] 8.2 Write the gateway image
   - **Green:** use Luke's `Dockerfile` if it meets the design's list; otherwise write one on a glibc base. `build.ps1` downloads the pinned `linux-x64` binary, verifies it against the GPG-signed `manifest.json`, downloads the RDS CA bundle fresh, builds `linux/amd64`, pushes, and prints the digest. Nothing environment-specific goes in the image, and no language packages are installed.
   - **Refactor:** share the push and tag logic with the token-refresher `build.ps1`.
+  - Written December 9, 2026: the `Dockerfile` on `gcr.io/distroless/cc-debian12:nonroot`, `build.ps1`, `Release.psm1`, and Anthropic's key, `claude-code.asc` (design: Container images). Proved with a local `-NoPush` build of 2.1.332, the stable release that day, using a copy of the settings file; `config/settings.yaml` keeps `claude_code_version: null` until G8. All five image tests passed on it. The push and tag logic moved to `images/EcrPublish.psm1`, which both build scripts use; the token-refresher's tests passed unchanged. When Luke's Dockerfile arrives, compare it with the design's list.
   - _Requirements: 3.2, 4.4, 7.3, 8.14_
 
 - [ ] 8.3 Build and push the gateway image **(Operator)**

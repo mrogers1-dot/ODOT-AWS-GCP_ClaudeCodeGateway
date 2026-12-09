@@ -437,11 +437,12 @@ Shared by both environments.
 
 **Gateway image** (`images/gateway/`), based on Anthropic's [container image requirements](https://code.claude.com/docs/en/claude-apps-gateway-deploy):
 
-- Base: a glibc distroless or slim image (for example `gcr.io/distroless/cc-debian12:nonroot` or `debian:12-slim`). Luke's existing Dockerfile is preferred if it meets the list below.
-- `claude` binary: `linux-x64` from a pinned release, at least v2.1.295 (the newest feature this design uses), verified against the GPG-signed `manifest.json`.
+- Base: `gcr.io/distroless/cc-debian12:nonroot`, a glibc image with no shell whose `nonroot` user is 65532, by tag, so each rebuild picks up the base's security fixes. Written December 9, 2026, ahead of Luke's Dockerfile. When his arrives, compare it with this list, and keep whichever meets it.
+- `claude` binary: `linux-x64` from a pinned release, at least v2.1.295 (the newest feature this design uses), verified against the GPG-signed `manifest.json`. `build.ps1` downloads and verifies on the workstation, because a container in `docker build` doesn't trust Netskope's certificate. `Release.psm1` checks the signature with gpg (Git for Windows has it) in a throwaway keyring holding only Anthropic's key, `images/gateway/claude-code.asc`, which is committed. It accepts only that key's primary fingerprint, `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`, as Claude Code's setup docs publish it. The binary must then match the manifest's `linux-x64` SHA-256. A verified binary is kept in `.tools/claude-code/<version>/`, so each version downloads once (about 384 MB for 2.1.332).
 - `/etc/claude/rds-global-bundle.pem`, downloaded fresh at each build.
 - Non-root user. No `gateway.yaml` and nothing environment-specific in the image.
-- `build.ps1` downloads the binary, verifies it, fetches the RDS bundle, builds `linux/amd64`, pushes to ECR, and prints the digest.
+- `build.ps1` downloads the binary, verifies it, fetches the RDS bundle, builds `linux/amd64` from a folder holding only the Dockerfile, the binary, and the bundle, pushes to ECR, and prints the digest. `-NoPush` builds `claude-gateway:<version>-local` only. Both build scripts push through `images/EcrPublish.psm1`.
+- The bundle is copied without `COPY --chmod`, because that would give `/etc/claude`, which the copy creates, the file's mode, without the execute bit user 65532 needs to open it. The image's `ENV` sets `CLAUDE_CONFIG_DIR`, `HOME`, and `NODE_EXTRA_CA_CERTS` as the task definition does, and its entry point is `/usr/local/bin/claude`.
 
 **Token-refresher image** (`images/token-refresher/`):
 

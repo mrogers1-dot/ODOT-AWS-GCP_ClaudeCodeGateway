@@ -26,7 +26,7 @@ aws sso login --profile dot-web-internal
 
 Every change reaches Development first (Requirements 13.4 and 13.5). This covers new images, settings changes, and module code changes. A settings-only or code-only change skips steps 1 and 4.
 
-1. **Build.** For a changed image, run its build script, `.\images\token-refresher\build.ps1` or `.\images\gateway\build.ps1`. It pushes the image and prints its digest. (The gateway image's build script is task 8, which waits for the GCP build's Dockerfile, G8.)
+1. **Build.** For a changed image, run its build script, `.\images\token-refresher\build.ps1` or `.\images\gateway\build.ps1`. It pushes the image and prints its digest. The gateway's build verifies the Claude Code binary against Anthropic's signed release manifest first, and stops if the signature or checksum doesn't match. It refuses to run until `images.claude_code_version` is set (G8). `.\images\gateway\build.ps1 -NoPush` builds the image locally without pushing.
 2. **Apply to Development.** Set the digest in `environments.dev.gateway.gateway_image_digest` or `environments.dev.gateway.refresher_image_digest`, or make the settings change in Development's section. Then:
 
    ```powershell

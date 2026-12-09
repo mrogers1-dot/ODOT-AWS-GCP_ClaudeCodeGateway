@@ -11,10 +11,10 @@ This project hosts the gateway in the ODOT AWS account **DOT-Web-Internal**, whi
 | Requirements | Drafted and reviewed (November 23, 2026). The confirmed environment facts are updated as the build confirms them, most recently December 3, 2026. Open questions remain with the GCP team (G1–G4, G8, G9) and DOT Netops (N3) |
 | Design | Drafted (November 23, 2026), and updated as the build settles details |
 | Implementation tasks | Drafted (November 23, 2026): 21 tasks in [tasks.md](.kiro/specs/claude-gateway-aws/tasks.md), each written red/green/refactor, covering every acceptance criterion |
-| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots). Partly done: task 2 (the GCP handoff was sent and its answers are awaited; the IdP handoff is written and goes out once the GCP team names the IdP administrators, G9), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed), and task 16 (the developer setup guide and the runbook, written December 3, 2026; the one-time database password rotation in Development waits for Development's deployment), and task 15.1's marker search (`verify/find-marker.ps1`, written December 4 and run against Development on December 7, 2026, when it found markers that were in the logs; it passes once Development is deployed and a tester's prompt is in none of them), and task 11's managed-settings check (in `config/validate.ps1`, written December 8, 2026 ahead of the GCP build's file, which it checks once copied in). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
+| Build | In progress. Done: tasks 1, 4, 5, 7, 9, and 10 (the repository and tests, the bootstrap and network stacks, the token-refresher image, the promotion script, and the gateway module with both environment roots), and tasks 8.1 and 8.2 (the gateway image and its build, written December 9, 2026 ahead of the GCP build's Dockerfile, and proved with a local build of Claude Code 2.1.332; pushing it, task 8.3, waits for the pinned version, G8). Partly done: task 2 (the GCP handoff was sent and its answers are awaited; the IdP handoff is written and goes out once the GCP team names the IdP administrators, G9), task 6 (DOT Netops request N3, see [Open items](#open-items)), task 12 (the network check is written and was run on December 1 and 3, 2026; it passes once N3 is finished), and task 14's DNS work (all four records exist, and both certificates and load balancers were created early) and its environment check (`verify/verify-env.ps1`, written and run against both environments on December 3, 2026; it passes once each is deployed), and task 16 (the developer setup guide and the runbook, written December 3, 2026; the one-time database password rotation in Development waits for Development's deployment), and task 15.1's marker search (`verify/find-marker.ps1`, written December 4 and run against Development on December 7, 2026, when it found markers that were in the logs; it passes once Development is deployed and a tester's prompt is in none of them), and task 11's managed-settings check (in `config/validate.ps1`, written December 8, 2026 ahead of the GCP build's file, which it checks once copied in). Everything else waits for the GCP and IdP answers. See [What exists in AWS](#what-exists-in-aws) |
 | Production go-live | Not scheduled |
 
-Last updated December 8, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
+Last updated December 9, 2026. Every change is recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ### What exists in AWS
 
@@ -75,9 +75,10 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
 ├── .gitattributes                     Keeps shell scripts LF, which the Linux images need
 ├── images/                            Container builds and the promotion script
 │   ├── ImageTags.psm1                 Numbers image tags for the build and promotion scripts
+│   ├── EcrPublish.psm1                Builds and pushes an image to ECR, for both build scripts
 │   ├── promote.ps1                    Checks a tested digest's Inspector scan and findings, then adds a prod-* tag
 │   ├── Findings.psm1                  promote.ps1's finding check and the CHANGELOG.md exception format
-│   ├── gateway/                       The gateway image (task 8; empty until the GCP build's Dockerfile arrives, G8)
+│   ├── gateway/                       The gateway image: Dockerfile, build.ps1, Release.psm1 (checks a Claude Code release's signed manifest), Anthropic's signing key, and tests
 │   └── token-refresher/               The token-refresher image, its build.ps1, and its tests
 ├── docs/
 │   ├── handoff-gcp.md                 Questions and setup steps for Luke and the GCP team
@@ -113,7 +114,7 @@ Not built yet: the gateway image, the databases, the task roles, the task defini
     └── export-pdf.ps1                 Regenerates the PDF and PNG
 ```
 
-The files under `infra/`, `images/`, and `docs/` follow the design's layout. Still empty: `images/gateway/` (task 8).
+The files under `infra/`, `images/`, and `docs/` follow the design's layout.
 
 ## Key decisions
 

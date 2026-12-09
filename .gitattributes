@@ -1,3 +1,8 @@
 # Shell scripts run inside Linux containers, where a CR at the end of a line breaks them.
 # Keep them LF in every checkout, whatever core.autocrlf is.
 *.sh text eol=lf
+# A real Claude Code release's manifest and its GPG signature, for the gateway image's
+# tests, and Anthropic's signing key. A changed line ending would break the signature, so
+# Git keeps their bytes as they are.
+images/gateway/tests/fixture-release/** -text
+images/gateway/claude-code.asc -text
