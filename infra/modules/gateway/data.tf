@@ -4,3 +4,10 @@
 data "aws_ec2_managed_prefix_list" "state_network" {
   id = local.state_network_prefix_list_id
 }
+
+# The load balancer's subnets, in AZ order, for their zone names: CloudWatch's per-zone
+# load balancer metrics are keyed by name, such as us-east-2a (monitoring.tf).
+data "aws_subnet" "alb" {
+  count = length(var.network.alb_subnet_ids)
+  id    = var.network.alb_subnet_ids[count.index]
+}

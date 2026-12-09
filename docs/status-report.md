@@ -6,11 +6,11 @@ Update the "As of" date and every section whenever the README's Status table or
 CHANGELOG.md changes.
 -->
 
-**Subject:** Claude Code Gateway on AWS: status as of December 8, 2026
+**Subject:** Claude Code Gateway on AWS: status as of December 9, 2026
 
 # Claude Code Gateway on AWS: status update
 
-**As of:** Tuesday, December 8, 2026
+**As of:** Wednesday, December 9, 2026
 **Project lead:** Matt Rogers
 **Built with:** Kiro, an AI coding assistant
 
@@ -47,7 +47,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 - **December 3:** Created both environments' security certificates and the load balancers developers will connect to. AWS renews the certificates automatically.
 - **December 3:** Created the DNS records. `claude-gateway.internal.dot.state.oh.us` and `claude-gateway-dev.internal.dot.state.oh.us` now resolve on the state network, and HTTPS to both works from a state workstation. Both return "503 Service Unavailable" until the gateway itself is deployed behind them.
 - **December 8:** Got the Amazon Bedrock backup ready. Seven of the ten Claude models we can offer each answered a test request through Bedrock, so the backup can serve them. A policy set for the whole AWS organization our account belongs to blocks the other three, the Fable models. If the GCP build's model list includes Fable, I'll ask the organization's administrators to allow it before go-live, so the backup covers every model developers can use. Otherwise nothing more is needed.
-- **December 8:** Answered the question about the load balancers' zones. Both load balancers are set up for two Availability Zones, but AWS had placed each one in only one zone. A short test showed that AWS adds a zone once a server is registered there behind the load balancer, and keeps it after the server is removed. Development's load balancer now runs in both zones, and a state workstation reaches it in both. Production's will get its second zone when its servers start, and I'll confirm it then. No AWS Support case is needed.
+- **December 8:** Answered the question about the load balancers' zones. Both load balancers are set up for two Availability Zones, but AWS had placed each one in only one zone. A short test showed that AWS adds a zone within a minute once a server is registered there behind the load balancer, and a state workstation reached Development's load balancer in the second zone. AWS then removed that zone again about two hours after the test server was removed, so a zone stays set up only while servers run in it. Production's load balancer will get its second zone when its servers start, and the environment check confirms it. No AWS Support case is needed.
 
 ### Written and tested, ready to deploy
 
@@ -57,6 +57,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 - **December 3:** An environment check that confirms a deployed environment works from a state workstation. It checks that the gateway's name resolves only to private addresses, that the security certificate is Amazon's and trusted, and that the gateway is running with the right settings and can write to its database. A certificate replaced by Netskope's would fail. It also checks that Amazon Bedrock's prompt logging is off, and that the right number of servers and database copies are running. It shares its common code with the network check. Run today, both environments pass the name, certificate, and logging checks, and fail the rest because the gateway isn't deployed yet.
 - **December 8:** Added a check to the environment check that Production's load balancer answers in both zones, with the trusted certificate in each. That's what lets Production keep running if one zone fails, and AWS doesn't set it up until servers register in each zone. Run today, Production fails it as expected, with only one zone answering so far.
 - **December 8:** A check for the GCP build's managed settings, written before the file arrives. That file decides which Claude models and settings each group of developers gets. The check confirms that every model is Claude 4.7 or later, and that a default policy covering every developer comes last, where it can't override the group rules. It also confirms that a default policy I add grants nothing beyond what developers already get. To tell which policies came from the GCP build, an unchanged copy of its file is kept beside ours. When the file arrives, the check will show exactly what needs changing.
+- **December 9:** An alert that keeps Production's load balancer in both zones. AWS removes a zone from the load balancer about two hours after its last server there is gone, and then losing the other zone would take the service down. AWS normally moves a server back into an empty zone on its own, but if either zone goes 15 minutes without a working server, I now get a warning, well before the zone would be removed.
 - Handoff documents for the GCP team, the identity provider administrators, DOT Netops, and DNS. Each one has the exact values and steps that team needs.
 - **December 3:** The developer setup guide and the operations runbook. The guide covers the Claude Code version, the settings file that points Claude Code at the gateway, each environment's certificate fingerprint, proxies, and Netskope. ODOT hasn't decided how to deliver that settings file to machines, so for now it's copied by hand, and testers get their own copy that points at Development. The runbook covers releases, Production change control, upgrades, replacing each secret, certificate renewal, scaling, replacing the database, rebuilding and removing an environment, and recovery. Tests check both documents against the project's settings and code. One runbook step, replacing the database password, waits to be tried in Development once it's deployed.
 - **December 3:** Changed how the gateway stores its sign-in signing key, so the key can be replaced without signing every developer out.
@@ -79,7 +80,7 @@ I've done this work with Kiro, an AI coding assistant. The last section describe
 
 - **Waiting since:** November 24, 2026 (request sent).
 - **Done so far:** Netops connected our network to the state network. Developer traffic reaches our load balancers and gets answers.
-- **Still broken:** When our servers send traffic to the internet, nothing comes back. Tests on December 1 and 3 confirmed this.
+- **Still broken:** When our servers send traffic to the internet, nothing comes back. Tests on December 1, 3, and 8 confirmed this.
 - **Impact:** Our containers can't download their images or reach Google Cloud, so the gateway can't start in either environment.
 - **What we need from Netops:** Confirmation that our network's internet route points to their shared services network, and that their firewall allows our address block out on HTTPS (port 443).
 

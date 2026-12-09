@@ -285,6 +285,26 @@ locals {
         missing     = "missing"
       }
     },
+    # Requirement 9.13, where gateway.min_tasks is 2 or more: one per load balancer zone.
+    # ELB removes a zone's node a while after the zone's last target is gone (about 2
+    # hours, seen December 8, 2026), and then losing the other zone stops the service
+    # (Requirement 1.7). The metric counts the targets in the zone, and a zone with none
+    # registered publishes nothing, so missing data counts as breaching.
+    { for k, a in {
+      for i, subnet in data.aws_subnet.alb : "no-healthy-task-az${i + 1}" => {
+        description = "No gateway task in ${subnet.availability_zone} has passed the load balancer's health check for 15 minutes. ECS should start one there; if the zone stays empty, ELB removes its load balancer node, and losing the other zone would then stop the service."
+        topic       = "warning"
+        namespace   = "AWS/ApplicationELB"
+        metric      = "HealthyHostCount"
+        dimensions  = merge(local.target_group_dimensions, { AvailabilityZone = subnet.availability_zone })
+        statistic   = "Minimum"
+        comparison  = "LessThanThreshold"
+        threshold   = 1
+        period      = 60
+        periods     = 15
+        missing     = "breaching"
+      }
+    } : k => a if local.min_tasks >= 2 },
     # Requirement 9.11, only while the fallback is on: warns when Bedrock starts serving
     # and again when Vertex AI takes requests back. The pattern is a placeholder until
     # task 15.3 takes the real one from the Development failover test. Written as a

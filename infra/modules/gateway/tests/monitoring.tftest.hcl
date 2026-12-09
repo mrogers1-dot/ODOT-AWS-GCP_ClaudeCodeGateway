@@ -51,6 +51,15 @@ override_resource {
   override_during = plan
   values          = { arn = "arn:aws:acm:us-east-2:577881328002:certificate/cert-mock" }
 }
+# The load balancer subnets' zones, which the per-zone alarms are keyed by.
+override_data {
+  target = data.aws_subnet.alb[0]
+  values = { availability_zone = "us-east-2a" }
+}
+override_data {
+  target = data.aws_subnet.alb[1]
+  values = { availability_zone = "us-east-2b" }
+}
 
 variables {
   environment      = "prod"
@@ -231,6 +240,25 @@ run "alarms" {
         metric     = "AWS/ApplicationELB HealthyHostCount Minimum"
         dimensions = jsonencode({ LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
         rule       = "LessThanThreshold 2 over 5 x 60s"
+        missing    = "breaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      # Requirement 9.13, where gateway.min_tasks is 2 or more: a zone with no healthy task
+      # for 15 minutes, before ELB removes the zone's load balancer node. A zone with no
+      # registered target publishes no data, so missing data counts as breaching.
+      no-healthy-task-az1 = {
+        metric     = "AWS/ApplicationELB HealthyHostCount Minimum"
+        dimensions = jsonencode({ AvailabilityZone = "us-east-2a", LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
+        rule       = "LessThanThreshold 1 over 15 x 60s"
+        missing    = "breaching"
+        alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
+        ok_to      = ""
+      }
+      no-healthy-task-az2 = {
+        metric     = "AWS/ApplicationELB HealthyHostCount Minimum"
+        dimensions = jsonencode({ AvailabilityZone = "us-east-2b", LoadBalancer = "app/claude-gateway-prod-alb/abc123", TargetGroup = "targetgroup/claude-gateway-prod-gateway/def456" })
+        rule       = "LessThanThreshold 1 over 15 x 60s"
         missing    = "breaching"
         alarm_to   = "arn:aws:sns:us-east-2:577881328002:claude-gateway-prod-warning"
         ok_to      = ""
